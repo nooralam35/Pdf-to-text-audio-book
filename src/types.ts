@@ -126,11 +126,6 @@ export interface DictionaryMeaning {
   synonyms?: string[];
 }
 
-export interface DictionaryGroundingSource {
-  title: string;
-  uri: string;
-}
-
 export interface DictionaryLookupResult {
   term: string;
   phonetic?: string;
@@ -138,10 +133,10 @@ export interface DictionaryLookupResult {
   targetEquivalent?: string;
   meanings: DictionaryMeaning[];
   usageExamples?: string[];
+  groundingSources?: Array<{ title: string; uri: string }>;
+  grounded?: boolean;
   summary?: string;
   source: string;
-  grounded?: boolean;
-  groundingSources?: DictionaryGroundingSource[];
 }
 
 export interface TranslatedPageRecord {
@@ -201,10 +196,17 @@ export type BookSearchSource = 'internet_archive' | 'open_library' | 'gutenberg'
 
 export type BookCategory =
   | 'all'
+  | 'programming'
+  | 'business'
+  | 'business_finance'
+  | 'science'
+  | 'history'
+  | 'world_history'
+  | 'fiction'
+  | 'self_help'
   | 'adventure_thrillers'
   | 'arts_cinema_photography'
   | 'life_stories_memoirs'
-  | 'business_finance'
   | 'kids_books'
   | 'graphic_novels_manga'
   | 'computers_digital_tech'
@@ -216,7 +218,6 @@ export type BookCategory =
   | 'health_wellness'
   | 'family_personal_dev'
   | 'historical_fiction'
-  | 'world_history'
   | 'humor_satire'
   | 'languages_writing'
   | 'legal_studies'
@@ -233,6 +234,7 @@ export type BookCategory =
   | 'social_sciences'
   | 'sports_fitness'
   | 'college_university_textbooks'
+  | 'young_adult'
   | 'young_adult_reads'
   | 'study_guides_textbooks'
   | 'travel_guides';
@@ -255,7 +257,6 @@ export interface DiscoveredBook {
   subjects: string[];
   description?: string;
   coverUrl?: string;
-  fallbackCoverUrl?: string;
   pdfUrl?: string;
   textUrl?: string;
   epubUrl?: string;

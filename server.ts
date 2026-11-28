@@ -1798,15 +1798,10 @@ Follow these strict fidelity rules:
     }
   });
 
-  // Server-side LRU cache for instant repeat dictionary lookups
-  const DICT_CACHE_TTL_MS = 30 * 60 * 1000;
-  const DICT_CACHE_MAX = 300;
-  const dictionaryCache = new Map<string, { payload: unknown; expiresAt: number }>();
-
-  // Real-Time Dictionary & Usage Examples Endpoint (Google Search Grounding via @google/genai + Free Dictionary Fallback)
+  // Free Dictionary, Technical Glossary & Cross-Language Lookup Endpoint
   app.post('/api/dictionary', async (req, res) => {
     try {
-      const { term, targetLang = 'hi', context } = req.body ?? {};
+      const { term, targetLang = 'hi' } = req.body ?? {};
       if (typeof term !== 'string' || !term.trim()) {
         return res.status(400).json({ error: 'Selected text is required for dictionary lookup.' });
       }
@@ -1821,216 +1816,9 @@ Follow these strict fidelity rules:
         return res.status(400).json({ error: 'Please select a word or phrase to look up.' });
       }
 
-      const cleanContext =
-        typeof context === 'string'
-          ? context.replace(/\s+/g, ' ').trim().slice(0, 240)
-          : '';
-
       const safeLang =
         typeof targetLang === 'string' && ALLOWED_LANGS[targetLang] ? targetLang : 'hi';
       const langMeta = ALLOWED_LANGS[safeLang];
-      const cacheKey = `${cleanTerm.toLowerCase()}|${safeLang}|${cleanContext.slice(0, 64).toLowerCase()}`;
-
-      const cached = dictionaryCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        dictionaryCache.delete(cacheKey);
-        dictionaryCache.set(cacheKey, cached);
-        return res.json(cached.payload);
-      }
-
-      const storeInDictCache = (payload: unknown) => {
-        if (dictionaryCache.size >= DICT_CACHE_MAX) {
-          const oldest = dictionaryCache.keys().next().value;
-          if (oldest !== undefined) dictionaryCache.delete(oldest);
-        }
-        dictionaryCache.set(cacheKey, {
-          payload,
-          expiresAt: Date.now() + DICT_CACHE_TTL_MS,
-        });
-      };
-
-      // Primary: Real-Time Google Search Grounding via @google/genai (gemini-4-hydrogen)
-      const ai = getGeminiClient();
-      let geminiErrorMessage: string | null = null;
-      if (ai) {
-        try {
-          const readerLangLabel = safeLang === 'orig' ? 'English' : langMeta.name;
-          const prompt = [
-            `Use Google Search to fetch an accurate, up-to-date dictionary definition and real-world usage examples for the selected word or phrase: "${cleanTerm}".`,
-            `Reader language: ${readerLangLabel}.`,
-            cleanContext ? `Reading context sentence: "${cleanContext}"` : '',
-            'Return ONLY a valid JSON object (no markdown fences, no commentary outside JSON) with this exact shape:',
-            '{',
-            '  "phonetic": "IPA or simple pronunciation guide (empty string if none)",',
-            '  "englishEquivalent": "concise English meaning or translation if the term is non-English (empty string if already English)",',
-            `  "targetEquivalent": "concise ${readerLangLabel} equivalent if helpful (empty string if identical to term)",`,
-            '  "meanings": [',
-            '    {',
-            '      "partOfSpeech": "noun | verb | adjective | phrase | idiom | etc.",',
-            '      "definition": "clear, concise dictionary definition",',
-            '      "examples": ["natural example sentence 1", "natural example sentence 2"],',
-            '      "synonyms": ["synonym1", "synonym2"]',
-            '    }',
-            '  ],',
-            '  "usageExamples": ["practical usage example sentence 1", "practical usage example sentence 2"],',
-            '  "summary": "1 concise sentence explaining the nuance or contextual meaning if a reading context was given"',
-            '}',
-            'Include 1 to 3 meanings and at least 2 clear usage examples.',
-          ]
-            .filter(Boolean)
-            .join('\n');
-
-          const response = await ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents: prompt,
-            config: {
-              tools: [{ googleSearch: {} }],
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          });
-
-          const rawText = (response.text ?? '').trim();
-          const rawChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
-          const groundingSources: Array<{ title: string; uri: string }> = [];
-          const seenUris = new Set<string>();
-          for (const chunk of rawChunks) {
-            const uri = chunk?.web?.uri?.trim();
-            const title = chunk?.web?.title?.trim();
-            if (!uri || seenUris.has(uri)) continue;
-            try {
-              const parsedUrl = new URL(uri);
-              if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') continue;
-              seenUris.add(uri);
-              groundingSources.push({
-                title: title || parsedUrl.hostname.replace(/^www\./, ''),
-                uri: parsedUrl.toString(),
-              });
-              if (groundingSources.length >= 4) break;
-            } catch {
-              // ignore malformed grounding URI
-            }
-          }
-
-          if (rawText) {
-            let parsedJson: {
-              phonetic?: unknown;
-              englishEquivalent?: unknown;
-              targetEquivalent?: unknown;
-              meanings?: unknown;
-              usageExamples?: unknown;
-              summary?: unknown;
-            } | null = null;
-
-            const stripped = rawText
-              .replace(/^```(?:json)?\s*/i, '')
-              .replace(/\s*```$/i, '')
-              .trim();
-            const firstBrace = stripped.indexOf('{');
-            const lastBrace = stripped.lastIndexOf('}');
-            if (firstBrace >= 0 && lastBrace > firstBrace) {
-              try {
-                parsedJson = JSON.parse(stripped.slice(firstBrace, lastBrace + 1));
-              } catch {
-                parsedJson = null;
-              }
-            }
-
-            if (parsedJson && typeof parsedJson === 'object') {
-              const cleanStr = (v: unknown, maxLen = 280): string | undefined =>
-                typeof v === 'string' && v.trim() ? v.trim().slice(0, maxLen) : undefined;
-
-              const rawMeanings = Array.isArray(parsedJson.meanings) ? parsedJson.meanings : [];
-              const parsedMeanings: Array<{
-                partOfSpeech: string;
-                definition: string;
-                example?: string;
-                examples?: string[];
-                synonyms?: string[];
-              }> = [];
-
-              for (const item of rawMeanings.slice(0, 3)) {
-                if (!item || typeof item !== 'object') continue;
-                const rec = item as Record<string, unknown>;
-                const def = cleanStr(rec.definition, 340);
-                if (!def) continue;
-                const pos = cleanStr(rec.partOfSpeech, 40) || 'term';
-                const exArr = Array.isArray(rec.examples)
-                  ? rec.examples
-                      .map((e) => cleanStr(e, 220))
-                      .filter((e): e is string => Boolean(e))
-                      .slice(0, 2)
-                  : [];
-                const singleEx = cleanStr(rec.example, 220);
-                if (singleEx && !exArr.includes(singleEx)) {
-                  exArr.unshift(singleEx);
-                }
-                const syns = Array.isArray(rec.synonyms)
-                  ? rec.synonyms
-                      .map((s) => cleanStr(s, 48))
-                      .filter((s): s is string => Boolean(s))
-                      .slice(0, 4)
-                  : undefined;
-
-                parsedMeanings.push({
-                  partOfSpeech: pos,
-                  definition: def,
-                  example: exArr[0],
-                  examples: exArr.length > 0 ? exArr : undefined,
-                  synonyms: syns && syns.length > 0 ? syns : undefined,
-                });
-              }
-
-              const usageExamples = Array.isArray(parsedJson.usageExamples)
-                ? parsedJson.usageExamples
-                    .map((e) => cleanStr(e, 240))
-                    .filter((e): e is string => Boolean(e))
-                    .slice(0, 3)
-                : [];
-
-              const summary = cleanStr(parsedJson.summary, 360);
-              const phonetic = cleanStr(parsedJson.phonetic, 80);
-              const englishEquivalent = cleanStr(parsedJson.englishEquivalent, 120);
-              const targetEquivalent = cleanStr(parsedJson.targetEquivalent, 120);
-
-              if (parsedMeanings.length > 0 || summary || usageExamples.length > 0) {
-                const payload = {
-                  term: cleanTerm,
-                  phonetic,
-                  englishEquivalent,
-                  targetEquivalent,
-                  meanings: parsedMeanings,
-                  usageExamples: usageExamples.length > 0 ? usageExamples : undefined,
-                  summary,
-                  source: 'Google Search Grounding',
-                  grounded: true,
-                  groundingSources: groundingSources.length > 0 ? groundingSources : undefined,
-                };
-                storeInDictCache(payload);
-                return res.json(payload);
-              }
-            } else {
-              // Model responded with grounded plain text/markdown instead of JSON
-              const plainSummary = stripped.replace(/\s+/g, ' ').slice(0, 420);
-              if (plainSummary.length >= 16) {
-                const payload = {
-                  term: cleanTerm,
-                  meanings: [],
-                  summary: plainSummary,
-                  source: 'Google Search Grounding',
-                  grounded: true,
-                  groundingSources: groundingSources.length > 0 ? groundingSources : undefined,
-                };
-                storeInDictCache(payload);
-                return res.json(payload);
-              }
-            }
-          }
-        } catch (err) {
-          geminiErrorMessage = err instanceof Error ? err.message : 'Google Search lookup failed';
-        }
-      }
-
-      // Fallback: Cross-language lookup + Free Dictionary API + Wikipedia REST Summary
       const isAsciiLatin = /^[A-Za-z0-9\s\-_./+&#']+$/u.test(cleanTerm);
 
       let englishEquivalent: string | undefined;
@@ -2041,6 +1829,7 @@ Follow these strict fidelity rules:
           ? { gtxCode: langMeta.gtxCode, myMemoryCode: langMeta.myMemoryCode }
           : { gtxCode: 'auto', myMemoryCode: 'hi' };
 
+      // Cross-language translation (non-ASCII -> English, or ASCII -> targetLang + English if reading in es/fr/de/hinglish)
       if (!isAsciiLatin) {
         try {
           const enText = await translateFreeSingle(cleanTerm, 'en', 'en', reverseSource);
@@ -2050,7 +1839,7 @@ Follow these strict fidelity rules:
         } catch {
           // continue without English equivalent
         }
-      } else if (safeLang !== 'en' && safeLang !== 'orig') {
+      } else if (safeLang !== 'en') {
         try {
           let trText = await translateFreeSingle(
             cleanTerm,
@@ -2088,13 +1877,12 @@ Follow these strict fidelity rules:
         partOfSpeech: string;
         definition: string;
         example?: string;
-        examples?: string[];
         synonyms?: string[];
       }> = [];
-      const usageExamples: string[] = [];
       let summary: string | undefined;
       let source = 'Cross-Language Lookup';
 
+      // 1. Free Dictionary API for English single-word definitions & phonetics
       if (isSingleEnglishWord || /^[A-Za-z][A-Za-z\-']{1,38}$/.test(firstWord)) {
         const candidateWord = isSingleEnglishWord ? lookupWord : firstWord;
         try {
@@ -2121,23 +1909,12 @@ Follow these strict fidelity rules:
                 entry.phonetics?.find((p) => typeof p.text === 'string' && p.text.trim())?.text;
               if (Array.isArray(entry.meanings)) {
                 for (const m of entry.meanings.slice(0, 3)) {
-                  const defs = Array.isArray(m.definitions) ? m.definitions : [];
-                  const firstDef = defs[0];
-                  const collectedExamples = defs
-                    .map((d) => (typeof d.example === 'string' ? d.example.trim() : ''))
-                    .filter(Boolean)
-                    .slice(0, 2);
-                  for (const ex of collectedExamples) {
-                    if (!usageExamples.includes(ex) && usageExamples.length < 3) {
-                      usageExamples.push(ex);
-                    }
-                  }
+                  const firstDef = m.definitions?.[0];
                   if (firstDef?.definition) {
                     meanings.push({
                       partOfSpeech: m.partOfSpeech || 'term',
                       definition: firstDef.definition,
-                      example: collectedExamples[0],
-                      examples: collectedExamples.length > 0 ? collectedExamples : undefined,
+                      example: firstDef.example,
                       synonyms: Array.isArray(m.synonyms) ? m.synonyms.slice(0, 4) : undefined,
                     });
                   }
@@ -2153,6 +1930,7 @@ Follow these strict fidelity rules:
         }
       }
 
+      // 2. Wikipedia REST Summary for technical terms / multi-word phrases if dictionary had no match
       if (meanings.length === 0 && lookupWord.length <= 64) {
         try {
           const wikiSlug = lookupWord.replace(/\s+/g, '_');
@@ -2178,35 +1956,19 @@ Follow these strict fidelity rules:
             }
           }
         } catch {
-          // proceed
+          // proceed with translation-only result
         }
       }
 
-      if (
-        meanings.length === 0 &&
-        !summary &&
-        !englishEquivalent &&
-        !targetEquivalent &&
-        geminiErrorMessage
-      ) {
-        return res.status(502).json({ error: geminiErrorMessage });
-      }
-
-      const fallbackPayload = {
+      return res.json({
         term: cleanTerm,
         phonetic,
         englishEquivalent,
         targetEquivalent,
         meanings,
-        usageExamples: usageExamples.length > 0 ? usageExamples : undefined,
         summary,
         source,
-        grounded: false,
-      };
-      if (meanings.length > 0 || summary) {
-        storeInDictCache(fallbackPayload);
-      }
-      return res.json(fallbackPayload);
+      });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Dictionary lookup failed.';
       return res.status(502).json({ error: message });
@@ -2303,284 +2065,262 @@ Follow these strict fidelity rules:
     throw new Error('Too many redirects while fetching external book resource.');
   };
 
-  interface CategoryQueryConfig {
+  type CategoryConfig = {
     iaSubject: string;
-    olQuery: string;
-    olSubject?: string;
+    olSubject: string;
     gutenTopic: string;
     queryHint: string;
-    includeArxiv?: boolean;
-  }
+    arxivEligible?: boolean;
+  };
 
-  const CATEGORY_KEYWORDS: Record<string, CategoryQueryConfig> = {
-    all: {
-      iaSubject: '',
-      olQuery: 'classic literature science history',
-      gutenTopic: '',
-      queryHint: '',
-      includeArxiv: true,
+  const CATEGORY_KEYWORDS: Record<string, CategoryConfig> = {
+    all: { iaSubject: '', olSubject: '', gutenTopic: '', queryHint: '', arxivEligible: true },
+    programming: {
+      iaSubject: 'programming OR computer OR software OR python OR algorithms',
+      olSubject: 'programming',
+      gutenTopic: 'computer',
+      queryHint: 'programming software',
+      arxivEligible: true,
+    },
+    business: {
+      iaSubject: 'business OR finance OR economics OR management OR accounting OR investing',
+      olSubject: 'business',
+      gutenTopic: 'economics',
+      queryHint: 'business finance economics',
+      arxivEligible: true,
+    },
+    science: {
+      iaSubject: 'science OR physics OR biology OR chemistry OR astronomy',
+      olSubject: 'science',
+      gutenTopic: 'science',
+      queryHint: 'science physics biology',
+      arxivEligible: true,
+    },
+    history: {
+      iaSubject: '"world history" OR history OR civilization OR ancient OR empires',
+      olSubject: 'world history',
+      gutenTopic: 'history',
+      queryHint: 'world history civilization',
+    },
+    fiction: {
+      iaSubject: 'fiction OR novel OR "classic literature" OR stories',
+      olSubject: 'fiction',
+      gutenTopic: 'fiction',
+      queryHint: 'classic fiction novel',
+    },
+    self_help: {
+      iaSubject: 'self-help OR philosophy OR psychology OR motivation OR productivity',
+      olSubject: 'psychology',
+      gutenTopic: 'philosophy',
+      queryHint: 'philosophy psychology self help',
     },
     adventure_thrillers: {
-      iaSubject: 'adventure OR thriller OR suspense OR expedition OR survival',
-      olQuery: 'adventure thriller action novel',
+      iaSubject: 'adventure OR thriller OR action OR exploration OR espionage',
       olSubject: 'adventure',
       gutenTopic: 'adventure',
       queryHint: 'adventure thriller',
     },
     arts_cinema_photography: {
-      iaSubject: 'art OR painting OR cinema OR photography OR architecture OR sculpture',
-      olQuery: 'art cinema photography painting',
+      iaSubject: 'art OR cinema OR film OR photography OR painting OR architecture OR music',
       olSubject: 'art',
       gutenTopic: 'art',
       queryHint: 'art photography cinema',
     },
     life_stories_memoirs: {
-      iaSubject: 'biography OR autobiography OR memoir OR diaries OR letters',
-      olQuery: 'autobiography memoir biography',
+      iaSubject: 'biography OR autobiography OR memoir OR memoirs OR diaries',
       olSubject: 'biography',
       gutenTopic: 'biography',
-      queryHint: 'autobiography memoir biography',
-    },
-    business_finance: {
-      iaSubject: 'business OR finance OR economics OR management OR investing OR accounting',
-      olQuery: 'business finance economics management',
-      olSubject: 'business',
-      gutenTopic: 'economics',
-      queryHint: 'business finance economics',
-      includeArxiv: true,
+      queryHint: 'biography memoir life story',
     },
     kids_books: {
-      iaSubject: 'children OR juvenile OR "fairy tales" OR fables OR "children stories"',
-      olQuery: 'children stories fairy tales illustrated',
-      olSubject: 'children',
+      iaSubject: 'children OR juvenile OR "fairy tales" OR "picture books" OR fables',
+      olSubject: 'juvenile fiction',
       gutenTopic: 'children',
-      queryHint: 'children fairy tales stories',
+      queryHint: 'children stories fairy tales',
     },
     graphic_novels_manga: {
-      iaSubject: 'comics OR "graphic novels" OR manga OR caricature OR "comic books" OR cartoon',
-      olQuery: 'comics graphic novel manga cartoon illustrated',
-      gutenTopic: 'illustrated',
-      queryHint: 'comics graphic novel manga',
+      iaSubject: 'comics OR manga OR "graphic novels" OR cartoons OR comicbooks',
+      olSubject: 'comics',
+      gutenTopic: 'humor',
+      queryHint: 'graphic novel comics manga',
     },
     computers_digital_tech: {
-      iaSubject: 'computer OR programming OR software OR algorithms OR python OR computing OR digital',
-      olQuery: 'computer science programming software',
-      olSubject: 'programming',
-      gutenTopic: 'computer',
-      queryHint: 'computer programming software',
-      includeArxiv: true,
+      iaSubject: 'computers OR computing OR "digital technology" OR networking OR cybersecurity OR "artificial intelligence"',
+      olSubject: 'computer science',
+      gutenTopic: 'technology',
+      queryHint: 'computer science digital technology',
+      arxivEligible: true,
     },
     hobbies_crafts_home: {
-      iaSubject: 'crafts OR gardening OR cookery OR cooking OR woodworking OR sewing OR hobbies OR handicraft',
-      olQuery: 'crafts gardening cooking woodworking home',
+      iaSubject: 'crafts OR hobbies OR gardening OR cooking OR woodworking OR sewing OR home',
+      olSubject: 'crafts',
       gutenTopic: 'cookery',
-      queryHint: 'crafts cooking gardening hobbies',
+      queryHint: 'crafts gardening cooking home',
     },
     mystery_crime_suspense: {
-      iaSubject: 'mystery OR detective OR crime OR suspense OR murder OR thriller',
-      olQuery: 'detective mystery crime suspense',
+      iaSubject: 'mystery OR detective OR crime OR suspense OR noir',
       olSubject: 'mystery',
       gutenTopic: 'detective',
-      queryHint: 'mystery detective crime',
+      queryHint: 'mystery detective crime suspense',
     },
     engineering: {
       iaSubject: 'engineering OR mechanical OR electrical OR civil OR electronics OR thermodynamics',
-      olQuery: 'engineering mechanical electrical civil textbook',
       olSubject: 'engineering',
       gutenTopic: 'engineering',
-      queryHint: 'engineering mechanics electrical',
-      includeArxiv: true,
+      queryHint: 'engineering mechanical electrical',
+      arxivEligible: true,
     },
     exam_preparation: {
-      iaSubject: 'examination OR "study guide" OR "test preparation" OR aptitude OR competitive OR "entrance exam" OR workbook',
-      olQuery: 'exam preparation study guide practice test textbook',
+      iaSubject: '"exam preparation" OR "study guide" OR "test preparation" OR aptitude OR competitive OR olympiad',
+      olSubject: 'examinations',
       gutenTopic: 'education',
-      queryHint: 'exam preparation study guide',
-      includeArxiv: true,
+      queryHint: 'exam preparation study guide practice test',
     },
     scifi_fantasy: {
-      iaSubject: '"science fiction" OR fantasy OR futuristic OR space OR mythology OR "speculative fiction"',
-      olQuery: 'science fiction fantasy space novel',
-      olSubject: 'science_fiction',
+      iaSubject: '"science fiction" OR fantasy OR dystopia OR mythology OR space',
+      olSubject: 'science fiction',
       gutenTopic: 'science fiction',
       queryHint: 'science fiction fantasy',
     },
     health_wellness: {
-      iaSubject: 'health OR nutrition OR hygiene OR wellness OR yoga OR diet OR "mental health"',
-      olQuery: 'health wellness nutrition yoga fitness',
+      iaSubject: 'health OR wellness OR nutrition OR yoga OR fitness OR diet OR hygiene',
       olSubject: 'health',
-      gutenTopic: 'health',
-      queryHint: 'health wellness nutrition',
+      gutenTopic: 'medicine',
+      queryHint: 'health wellness nutrition yoga',
     },
     family_personal_dev: {
-      iaSubject: '"self-help" OR "personal development" OR philosophy OR psychology OR parenting OR family OR success OR ethics',
-      olQuery: 'self improvement personal development philosophy family',
-      olSubject: 'psychology',
-      gutenTopic: 'philosophy',
-      queryHint: 'personal development philosophy family',
+      iaSubject: 'parenting OR family OR "personal development" OR "self-improvement" OR leadership OR habits',
+      olSubject: 'self-help',
+      gutenTopic: 'conduct of life',
+      queryHint: 'family parenting personal development',
     },
     historical_fiction: {
-      iaSubject: '"historical fiction" OR "history fiction" OR war OR renaissance OR medieval',
-      olQuery: 'historical fiction novel classic',
-      olSubject: 'historical_fiction',
+      iaSubject: '"historical fiction" OR "historical novel" OR "war stories" OR "period drama"',
+      olSubject: 'historical fiction',
       gutenTopic: 'historical fiction',
       queryHint: 'historical fiction novel',
     },
-    world_history: {
-      iaSubject: '"world history" OR history OR civilization OR ancient OR empire OR chronicles',
-      olQuery: 'world history civilization ancient modern',
-      olSubject: 'history',
-      gutenTopic: 'history',
-      queryHint: 'world history civilization',
-    },
     humor_satire: {
-      iaSubject: 'humor OR humour OR satire OR comedy OR wit OR parody',
-      olQuery: 'humor satire comedy wit stories',
+      iaSubject: 'humor OR satire OR comedy OR wit OR parody',
       olSubject: 'humor',
       gutenTopic: 'humor',
       queryHint: 'humor satire comedy',
     },
     languages_writing: {
-      iaSubject: 'grammar OR linguistics OR writing OR rhetoric OR dictionary OR composition OR language',
-      olQuery: 'language grammar writing skills linguistics',
+      iaSubject: 'grammar OR linguistics OR language OR writing OR dictionary OR rhetoric OR vocabulary',
       olSubject: 'language',
       gutenTopic: 'language',
-      queryHint: 'grammar writing linguistics language',
+      queryHint: 'language grammar writing skills',
     },
     legal_studies: {
-      iaSubject: 'law OR legal OR constitution OR jurisprudence OR statutes OR judiciary',
-      olQuery: 'law legal studies constitution jurisprudence',
+      iaSubject: 'law OR legal OR jurisprudence OR constitution OR courts OR legislation',
       olSubject: 'law',
       gutenTopic: 'law',
-      queryHint: 'law constitution legal studies',
+      queryHint: 'law legal studies constitution',
     },
     contemporary_literature: {
-      iaSubject: 'literature OR novel OR fiction OR "short stories" OR anthology OR essays',
-      olQuery: 'literature novel modern fiction stories',
+      iaSubject: 'literature OR anthology OR essays OR poetry OR drama OR prose',
       olSubject: 'literature',
-      gutenTopic: 'fiction',
-      queryHint: 'literature novel fiction',
+      gutenTopic: 'literature',
+      queryHint: 'literature novels essays poetry',
     },
     world_maps_atlases: {
-      iaSubject: 'atlas OR maps OR cartography OR geography OR gazetteer OR topography',
-      olQuery: 'world atlas maps geography cartography',
-      olSubject: 'geography',
+      iaSubject: 'atlas OR maps OR cartography OR geography OR gazetteer',
+      olSubject: 'atlases',
       gutenTopic: 'geography',
       queryHint: 'world atlas maps geography',
     },
     medical_textbooks: {
-      iaSubject: 'medicine OR anatomy OR physiology OR pharmacology OR surgery OR pathology OR medical',
-      olQuery: 'medical textbook anatomy physiology medicine',
+      iaSubject: 'medicine OR anatomy OR physiology OR pharmacology OR surgery OR pathology OR clinical',
       olSubject: 'medicine',
       gutenTopic: 'medicine',
       queryHint: 'medical textbook anatomy physiology',
-      includeArxiv: true,
+      arxivEligible: true,
     },
     political_studies: {
-      iaSubject: 'politics OR "political science" OR government OR democracy OR diplomacy OR statecraft',
-      olQuery: 'political science government democracy politics',
+      iaSubject: 'politics OR "political science" OR government OR diplomacy OR democracy OR geopolitics',
       olSubject: 'politics',
       gutenTopic: 'politics',
-      queryHint: 'political science government',
+      queryHint: 'political science government diplomacy',
     },
     reference_research: {
-      iaSubject: 'encyclopedia OR handbook OR reference OR research OR compendium OR manual',
-      olQuery: 'encyclopedia handbook reference research guide',
+      iaSubject: 'encyclopedia OR handbook OR dictionary OR reference OR manual OR compendium',
       olSubject: 'reference',
       gutenTopic: 'reference',
-      queryHint: 'encyclopedia reference research handbook',
-      includeArxiv: true,
+      queryHint: 'encyclopedia handbook reference guide',
+      arxivEligible: true,
     },
     spirituality_religion: {
-      iaSubject: 'religion OR spirituality OR theology OR scripture OR meditation OR mysticism OR ethics',
-      olQuery: 'spirituality religion philosophy scripture',
+      iaSubject: 'religion OR spirituality OR theology OR mythology OR meditation OR scriptures',
       olSubject: 'religion',
       gutenTopic: 'religion',
-      queryHint: 'spirituality religion theology',
+      queryHint: 'spirituality religion philosophy',
     },
     romantic_fiction: {
-      iaSubject: 'romance OR "love stories" OR romantic OR regency OR courtship',
-      olQuery: 'romance love story romantic novel',
+      iaSubject: 'romance OR "love stories" OR "romantic fiction" OR courtship',
       olSubject: 'romance',
-      gutenTopic: 'romance',
-      queryHint: 'romance love novel',
+      gutenTopic: 'love stories',
+      queryHint: 'romantic fiction love story',
     },
     school_textbooks: {
-      iaSubject: 'textbook OR "school books" OR reader OR elementary OR secondary OR arithmetic OR curriculum',
-      olQuery: 'school textbook elementary secondary reader',
-      olSubject: 'education',
+      iaSubject: 'textbooks OR "school books" OR elementary OR "high school" OR curriculum OR primer',
+      olSubject: 'textbooks',
       gutenTopic: 'education',
-      queryHint: 'school textbook education',
+      queryHint: 'school textbook lessons exercises',
     },
     science_math_textbooks: {
       iaSubject: 'mathematics OR calculus OR algebra OR geometry OR physics OR chemistry OR textbook',
-      olQuery: 'mathematics calculus physics chemistry textbook',
       olSubject: 'mathematics',
       gutenTopic: 'mathematics',
       queryHint: 'mathematics physics chemistry textbook',
-      includeArxiv: true,
+      arxivEligible: true,
     },
     science_tech_medicine: {
-      iaSubject: 'science OR astronomy OR biology OR technology OR medicine OR evolution OR nature',
-      olQuery: 'science technology medicine biology astronomy',
-      olSubject: 'science',
+      iaSubject: 'science OR technology OR medicine OR biotechnology OR robotics OR neuroscience',
+      olSubject: 'technology',
       gutenTopic: 'science',
       queryHint: 'science technology medicine',
-      includeArxiv: true,
+      arxivEligible: true,
     },
     social_sciences: {
-      iaSubject: 'sociology OR anthropology OR psychology OR "social science" OR culture OR education',
-      olQuery: 'sociology anthropology psychology social sciences',
-      olSubject: 'sociology',
+      iaSubject: 'sociology OR anthropology OR psychology OR economics OR archaeology OR criminology',
+      olSubject: 'social sciences',
       gutenTopic: 'sociology',
-      queryHint: 'sociology anthropology psychology',
-      includeArxiv: true,
+      queryHint: 'sociology anthropology social sciences',
+      arxivEligible: true,
     },
     sports_fitness: {
-      iaSubject: 'sports OR athletics OR fitness OR exercise OR gymnastics OR chess OR boxing OR outdoor',
-      olQuery: 'sports fitness athletics exercise training',
+      iaSubject: 'sports OR athletics OR fitness OR exercise OR chess OR cricket OR football OR training',
       olSubject: 'sports',
       gutenTopic: 'sports',
-      queryHint: 'sports fitness athletics exercise',
+      queryHint: 'sports fitness exercise training',
     },
     college_university_textbooks: {
-      iaSubject: '"university textbook" OR college OR lectures OR monograph OR "higher education" OR course',
-      olQuery: 'university college textbook lectures course',
-      gutenTopic: 'science',
+      iaSubject: 'university OR college OR textbook OR lectures OR "open textbook" OR undergraduate',
+      olSubject: 'textbooks',
+      gutenTopic: 'education',
       queryHint: 'university college textbook lectures',
-      includeArxiv: true,
+      arxivEligible: true,
     },
-    young_adult_reads: {
-      iaSubject: '"young adult" OR youth OR teen OR "juvenile fiction" OR "coming of age"',
-      olQuery: 'young adult adventure coming of age novel',
-      olSubject: 'young_adult',
-      gutenTopic: 'juvenile',
-      queryHint: 'young adult fiction adventure',
+    young_adult: {
+      iaSubject: '"young adult" OR youth OR teenage OR "coming of age" OR "boys stories" OR "girls stories"',
+      olSubject: 'young adult fiction',
+      gutenTopic: 'young adult',
+      queryHint: 'young adult adventure coming of age',
     },
     study_guides_textbooks: {
-      iaSubject: '"study guide" OR textbook OR manual OR handbook OR outline OR primer OR tutorial',
-      olQuery: 'study guide textbook manual outline primer',
+      iaSubject: '"study guide" OR workbook OR handbook OR textbook OR tutorial OR course',
+      olSubject: 'study guides',
       gutenTopic: 'education',
-      queryHint: 'study guide textbook manual',
-      includeArxiv: true,
+      queryHint: 'study guide textbook handbook',
+      arxivEligible: true,
     },
     travel_guides: {
-      iaSubject: 'travel OR voyage OR "guidebook" OR exploration OR description OR "travel guide"',
-      olQuery: 'travel guide voyage exploration guidebook',
+      iaSubject: 'travel OR guidebook OR "travel guide" OR voyages OR tourism OR description OR baedeker',
       olSubject: 'travel',
       gutenTopic: 'travel',
-      queryHint: 'travel guide voyage exploration',
+      queryHint: 'travel guide guidebook voyages',
     },
-  };
-
-  // Backwards-compatible aliases if any client passes older category keys
-  const LEGACY_CATEGORY_ALIASES: Record<string, string> = {
-    programming: 'computers_digital_tech',
-    business: 'business_finance',
-    science: 'science_tech_medicine',
-    history: 'world_history',
-    fiction: 'contemporary_literature',
-    self_help: 'family_personal_dev',
   };
 
   const LANG_TO_IA: Record<string, string> = {
@@ -2678,9 +2418,11 @@ Follow these strict fidelity rules:
   app.get('/api/books/search', async (req, res) => {
     try {
       const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 140) : '';
-      const rawCategoryParam = typeof req.query.category === 'string' ? req.query.category.trim() : 'all';
-      const normalizedCategory = LEGACY_CATEGORY_ALIASES[rawCategoryParam] ?? rawCategoryParam;
-      const category = CATEGORY_KEYWORDS[normalizedCategory] ? normalizedCategory : 'all';
+      const category =
+        typeof req.query.category === 'string' &&
+        Object.prototype.hasOwnProperty.call(CATEGORY_KEYWORDS, req.query.category)
+          ? req.query.category
+          : 'all';
       const lang =
         typeof req.query.lang === 'string' && /^[a-z]{2,3}$/i.test(req.query.lang)
           ? req.query.lang.toLowerCase()
@@ -2708,7 +2450,7 @@ Follow these strict fidelity rules:
       }
 
       const catCfg = CATEGORY_KEYWORDS[category];
-      const effectiveQuery = rawQuery || catCfg.queryHint || 'classic literature science history';
+      const effectiveQuery = rawQuery || catCfg.queryHint || 'classic literature science programming';
 
       type SearchBookItem = {
         id: string;
@@ -2724,7 +2466,6 @@ Follow these strict fidelity rules:
         subjects: string[];
         description?: string;
         coverUrl?: string;
-        fallbackCoverUrl?: string;
         pdfUrl?: string;
         textUrl?: string;
         epubUrl?: string;
@@ -2773,10 +2514,9 @@ Follow these strict fidelity rules:
         }
       };
 
-      // 1. Internet Archive Broad Open-Access Full-Book Search (excludes borrow-only inlibrary/printdisabled so EVERY PDF is open & downloadable!)
+      // 1. Internet Archive Broad Open-Access Search (excludes borrow-only inlibrary/printdisabled so EVERY PDF is open & downloadable!)
       const queryInternetArchive = async (): Promise<SearchBookItem[]> => {
         const safeUserQuery = rawQuery.replace(/[()":\\]/g, ' ').trim();
-        const safeHint = (catCfg.queryHint || '').replace(/[()":\\]/g, ' ').trim();
         const clauses: string[] = [
           'mediatype:texts',
           '(format:"Text PDF" OR format:"PDF" OR format:"Additional Text PDF")',
@@ -2789,14 +2529,13 @@ Follow these strict fidelity rules:
             clauses.push(`subject:(${catCfg.iaSubject})`);
           }
         } else if (catCfg.iaSubject) {
-          // Single rich disjunction so specialized categories (exam prep, manga, atlases, textbooks) always return abundant full books
-          clauses.push(
-            safeHint
-              ? `(subject:(${catCfg.iaSubject}) OR title:(${safeHint}))`
-              : `subject:(${catCfg.iaSubject})`
-          );
+          // Pure category browse: match subject OR title keywords so every genre returns abundant full books with covers
+          clauses.push(`(subject:(${catCfg.iaSubject}) OR title:(${catCfg.iaSubject}))`);
         } else {
-          clauses.push('(subject:(literature OR science OR history OR philosophy OR biography))');
+          const fallbackTerm = effectiveQuery.replace(/[()":\\]/g, ' ').trim();
+          if (fallbackTerm) {
+            clauses.push(`(title:(${fallbackTerm}) OR subject:(${fallbackTerm}))`);
+          }
         }
         if (lang !== 'all' && LANG_TO_IA[lang]) {
           clauses.push(`language:${LANG_TO_IA[lang]}`);
@@ -2828,7 +2567,7 @@ Follow these strict fidelity rules:
         params.append('fl[]', 'subject');
         params.append('fl[]', 'description');
         params.append('sort[]', iaSort);
-        params.set('rows', '22');
+        params.set('rows', '24');
         params.set('page', String(pageNum));
         params.set('output', 'json');
 
@@ -2891,22 +2630,27 @@ Follow these strict fidelity rules:
         return items;
       };
 
-      // 2. Open Library Fast Single-Request Search with Real Covers + Archive Cover Fallback
+      // 2. Open Library Fast Single-Request Search (~750ms instead of 22s!)
       const queryOpenLibrary = async (): Promise<SearchBookItem[]> => {
-        const baseQuery = rawQuery || catCfg.olQuery || catCfg.queryHint || 'classic literature';
         const params = new URLSearchParams();
-        params.set('q', baseQuery);
-        params.set('has_fulltext', 'true');
-        if (rawQuery && catCfg.olSubject) {
+        if (rawQuery) {
+          params.set('q', rawQuery);
+          if (catCfg.olSubject) {
+            params.set('subject', catCfg.olSubject);
+          }
+        } else if (catCfg.olSubject) {
           params.set('subject', catCfg.olSubject);
+        } else {
+          params.set('q', catCfg.queryHint || 'world classics literature science');
         }
+        params.set('has_fulltext', 'true');
         if (lang !== 'all' && LANG_TO_IA[lang]) {
           params.set('language', LANG_TO_IA[lang]);
         }
         if (sort === 'rating') params.set('sort', 'rating');
         else if (sort === 'latest') params.set('sort', 'new');
         else if (sort === 'oldest') params.set('sort', 'old');
-        params.set('limit', '36');
+        params.set('limit', '32');
         params.set('page', String(pageNum));
         params.set(
           'fields',
@@ -2941,11 +2685,9 @@ Follow these strict fidelity rules:
             d.ebook_access === 'public' && Array.isArray(d.ia) && d.ia.length > 0;
           if (!isPublicIa) continue;
           const iaId = d.ia![0];
-          const archiveCover = `https://archive.org/services/img/${encodeURIComponent(iaId)}`;
           const coverUrl = d.cover_i
             ? `https://covers.openlibrary.org/b/id/${d.cover_i}-L.jpg?default=false`
-            : archiveCover;
-          const fallbackCoverUrl = d.cover_i ? archiveCover : undefined;
+            : `https://archive.org/services/img/${encodeURIComponent(iaId)}`;
 
           items.push({
             id: `ol:${d.key}`,
@@ -2967,13 +2709,12 @@ Follow these strict fidelity rules:
                 : undefined,
             subjects: Array.isArray(d.subject) ? d.subject.slice(0, 5) : [],
             coverUrl,
-            fallbackCoverUrl,
             pdfUrl: `https://archive.org/download/${encodeURIComponent(iaId)}/${encodeURIComponent(iaId)}.pdf`,
             readOnlineUrl: `https://archive.org/details/${encodeURIComponent(iaId)}`,
             format: 'PDF',
             isbn: Array.isArray(d.isbn) ? d.isbn[0] : undefined,
           });
-          if (items.length >= 16) break;
+          if (items.length >= 12) break;
         }
 
         return items;
@@ -3141,11 +2882,11 @@ Follow these strict fidelity rules:
         return direct.length > 0 ? [...direct, ...mirror.slice(0, 4)] : mirror;
       };
 
-      // 4. arXiv Open-Access Monographs, Textbooks & Latest Research PDFs (academic/STEM/textbook categories or direct query)
+      // 4. arXiv Open-Access Monographs, Textbooks & Latest Research PDFs (2010-2026, ~900ms, guaranteed direct PDF!)
       const queryArxiv = async (): Promise<SearchBookItem[]> => {
         if (lang !== 'all' && lang !== 'en') return [];
         if (format === 'text') return [];
-        if (!rawQuery && !catCfg.includeArxiv) {
+        if (!rawQuery && !catCfg.arxivEligible) {
           return [];
         }
         const arxivQuery = rawQuery || catCfg.queryHint || 'computer science physics textbook';
@@ -3273,7 +3014,7 @@ Follow these strict fidelity rules:
           score += (authorHits / queryTokens.length) * 20;
           if (titleHits === queryTokens.length) score += 25;
         }
-        if (book.coverUrl) score += 6;
+        if (book.coverUrl) score += 10;
         if (book.downloads && book.downloads > 500) score += Math.min(12, Math.log10(book.downloads) * 2);
         return score;
       };
@@ -3295,7 +3036,10 @@ Follow these strict fidelity rules:
           if (Math.abs(diff) > 2) return diff;
           return (b.downloads ?? 0) - (a.downloads ?? 0);
         }
-        return (b.downloads ?? 0) + (b.coverUrl ? 1200 : 0) - ((a.downloads ?? 0) + (a.coverUrl ? 1200 : 0));
+        // Prefer illustrated books with real cover art when browsing categories
+        const coverDiff = (b.coverUrl ? 1 : 0) - (a.coverUrl ? 1 : 0);
+        if (coverDiff !== 0) return coverDiff;
+        return (b.downloads ?? 0) - (a.downloads ?? 0);
       });
 
       const slice = combined.slice(0, 36);
