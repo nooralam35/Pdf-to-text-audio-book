@@ -3869,6 +3869,7 @@ self.addEventListener('fetch', (event) => {
         middlewareMode: true,
         hmr: false,
         ws: false,
+        allowedHosts: true,
       },
       appType: 'spa',
     });
