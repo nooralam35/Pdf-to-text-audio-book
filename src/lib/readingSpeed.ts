@@ -48,13 +48,22 @@ export interface ReadingSpeedSnapshot {
 export interface ChapterReadingEstimate {
   chapterId: string;
   chapterTitle: string;
+  startPage: number;
+  endPage: number;
+  currentPage: number;
+  currentPageInChapter: number;
   totalPages: number;
+  completedPages: number;
   remainingPages: number;
   totalWords: number;
+  readWords: number;
+  currentPageWords: number;
   remainingWords: number;
+  progressPercent: number;
   totalMinutes: number;
   remainingMinutes: number;
   knownWordPages: number;
+  isWholeBookFallback: boolean;
 }
 
 // Matches CJK ideographs, Hiragana, Katakana, Hangul Syllables, Thai, Lao, Khmer, Myanmar
@@ -297,8 +306,8 @@ export function resetReadingSpeedHistory(): ReadingSpeedSnapshot {
 }
 
 /**
- * Estimates total and remaining reading time for a chapter based on the user's WPM
- * and known word counts per page (falling back to average words/page for unparsed pages).
+ * Estimates total, completed, and remaining reading time & percentage for a chapter
+ * based on the user's average WPM, known page word counts, and optional current-page scroll progress.
  */
 export function estimateChapterFinishTime(params: {
   chapter: ChapterItem | null;
@@ -306,6 +315,8 @@ export function estimateChapterFinishTime(params: {
   wpm: number;
   knownPageWordCounts?: Record<number, number>;
   fallbackWordsPerPage?: number;
+  currentPageProgress?: number;
+  bookFallback?: { title: string; numPages: number } | null;
 }): ChapterReadingEstimate | null {
   const {
     chapter,
@@ -313,49 +324,115 @@ export function estimateChapterFinishTime(params: {
     wpm,
     knownPageWordCounts = {},
     fallbackWordsPerPage = DEFAULT_WORDS_PER_PAGE,
+    currentPageProgress = 0,
+    bookFallback = null,
   } = params;
 
-  if (!chapter) return null;
+  const isWholeBookFallback = !chapter;
+  if (!chapter && (!bookFallback || bookFallback.numPages <= 0)) {
+    return null;
+  }
 
   const safeWpm = Math.max(MIN_VALID_WPM, Number.isFinite(wpm) ? wpm : DEFAULT_BASELINE_WPM);
   const safeFallback = Math.max(80, Math.round(fallbackWordsPerPage || DEFAULT_WORDS_PER_PAGE));
 
-  const start = Math.max(1, chapter.startPage);
-  const end = Math.max(start, chapter.endPage);
+  const start = chapter ? Math.max(1, chapter.startPage) : 1;
+  const end = chapter
+    ? Math.max(start, chapter.endPage)
+    : Math.max(1, bookFallback?.numPages ?? 1);
   const totalPages = end - start + 1;
 
   const clampedCurrent = Math.min(end, Math.max(start, currentPage));
+  const currentPageInChapter = clampedCurrent - start + 1;
+  const completedPages = clampedCurrent - start;
   const remainingPages = end - clampedCurrent + 1;
+  const clampedScroll = Math.min(1, Math.max(0, Number.isFinite(currentPageProgress) ? currentPageProgress : 0));
 
   let totalWords = 0;
-  let remainingWords = 0;
+  let wordsBeforeCurrent = 0;
+  let currentPageWords = 0;
   let knownWordPages = 0;
 
   for (let p = start; p <= end; p++) {
     const known = knownPageWordCounts[p];
-    const pageWords =
-      typeof known === 'number' && Number.isFinite(known) && known > 0
-        ? known
-        : safeFallback;
-    if (typeof known === 'number' && Number.isFinite(known) && known > 0) {
+    const hasKnown = typeof known === 'number' && Number.isFinite(known) && known > 0;
+    const pageWords = hasKnown ? known : safeFallback;
+    if (hasKnown) {
       knownWordPages += 1;
     }
     totalWords += pageWords;
-    if (p >= clampedCurrent) {
-      remainingWords += pageWords;
+    if (p < clampedCurrent) {
+      wordsBeforeCurrent += pageWords;
+    } else if (p === clampedCurrent) {
+      currentPageWords = pageWords;
     }
   }
 
+  const readOnCurrentPage = Math.round(currentPageWords * clampedScroll);
+  const readWords = Math.min(totalWords, wordsBeforeCurrent + readOnCurrentPage);
+  const remainingWords = Math.max(0, totalWords - readWords);
+  const progressPercent =
+    totalWords > 0
+      ? Math.min(100, Math.max(0, Math.round((readWords / totalWords) * 100)))
+      : 0;
+
   return {
-    chapterId: chapter.id,
-    chapterTitle: chapter.title,
+    chapterId: chapter ? chapter.id : 'whole-book',
+    chapterTitle: chapter ? chapter.title : bookFallback?.title || 'Current Book',
+    startPage: start,
+    endPage: end,
+    currentPage: clampedCurrent,
+    currentPageInChapter,
     totalPages,
+    completedPages,
     remainingPages,
     totalWords,
+    readWords,
+    currentPageWords,
     remainingWords,
+    progressPercent,
     totalMinutes: totalWords / safeWpm,
-    remainingMinutes: remainingWords / safeWpm,
+    remainingMinutes: remainingWords <= 0 ? 0 : remainingWords / safeWpm,
     knownWordPages,
+    isWholeBookFallback,
+  };
+}
+
+/**
+ * Lightweight O(1) refinement that applies intra-page scroll progress (0..1)
+ * on top of a page-level ChapterReadingEstimate without recomputing every page.
+ */
+export function applyScrollProgressToChapterEstimate(
+  baseEstimate: ChapterReadingEstimate,
+  pageScrollProgress: number,
+  wpm: number
+): ChapterReadingEstimate {
+  const clampedScroll = Math.min(
+    1,
+    Math.max(0, Number.isFinite(pageScrollProgress) ? pageScrollProgress : 0)
+  );
+  if (clampedScroll <= 0) {
+    return baseEstimate;
+  }
+
+  const safeWpm = Math.max(MIN_VALID_WPM, Number.isFinite(wpm) ? wpm : DEFAULT_BASELINE_WPM);
+  const readOnCurrentPage = Math.round(baseEstimate.currentPageWords * clampedScroll);
+  const readWords = Math.min(
+    baseEstimate.totalWords,
+    baseEstimate.readWords + readOnCurrentPage
+  );
+  const remainingWords = Math.max(0, baseEstimate.totalWords - readWords);
+  const progressPercent =
+    baseEstimate.totalWords > 0
+      ? Math.min(100, Math.max(0, Math.round((readWords / baseEstimate.totalWords) * 100)))
+      : baseEstimate.progressPercent;
+
+  return {
+    ...baseEstimate,
+    readWords,
+    remainingWords,
+    progressPercent,
+    remainingMinutes: remainingWords <= 0 ? 0 : remainingWords / safeWpm,
   };
 }
 

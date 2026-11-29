@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Clock,
   Copy,
   Download,
   Edit3,
@@ -13,7 +12,6 @@ import {
   Eye,
   EyeOff,
   FileText,
-  Gauge,
   Globe,
   Highlighter,
   Image as ImageIcon,
@@ -21,7 +19,6 @@ import {
   Loader2,
   LocateFixed,
   RefreshCw,
-  RotateCcw,
   ScanText,
   Search,
   Share2,
@@ -44,11 +41,6 @@ import {
   isTextPredominantlyRtl,
 } from '../lib/languages';
 import type { LoadedPdf } from '../lib/pdfEngine';
-import {
-  formatReadingDuration,
-  type ChapterReadingEstimate,
-  type ReadingSpeedSnapshot,
-} from '../lib/readingSpeed';
 import { startPerfSpan } from '../lib/perfMonitor';
 import { lookupDictionaryTerm } from '../lib/translatorClient';
 import type {
@@ -104,9 +96,7 @@ interface TranslatedReaderPaneProps {
   onOpenShareStudio?: () => void;
   onRunOcr?: () => void;
   isRunningOcr?: boolean;
-  readingSpeed?: ReadingSpeedSnapshot;
-  chapterReadingEstimate?: ChapterReadingEstimate | null;
-  onResetReadingSpeed?: () => void;
+  onPageScrollProgress?: (ratio: number) => void;
   bookId?: string;
   pdf?: LoadedPdf | null;
   chapters?: ChapterItem[];
@@ -727,9 +717,7 @@ const TranslatedReaderPaneInner: React.FC<TranslatedReaderPaneProps> = ({
   onOpenShareStudio,
   onRunOcr,
   isRunningOcr = false,
-  readingSpeed,
-  chapterReadingEstimate = null,
-  onResetReadingSpeed,
+  onPageScrollProgress,
   bookId,
   pdf = null,
   chapters = EMPTY_CHAPTERS,
@@ -1290,6 +1278,43 @@ const TranslatedReaderPaneInner: React.FC<TranslatedReaderPaneProps> = ({
       container.removeEventListener('scroll', handleScroll);
     };
   }, [autoPreloadNext, translatedPage, isTranslating, pageNumber, numPages, targetLang]);
+
+  // Report quantized intra-page scroll progress (0..1) via rAF for the live Chapter Progress Tracker
+  const onPageScrollProgressRef = useRef(onPageScrollProgress);
+  useEffect(() => {
+    onPageScrollProgressRef.current = onPageScrollProgress;
+  }, [onPageScrollProgress]);
+
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    let rafId: number | null = null;
+    let lastReported = -1;
+
+    const emitProgress = () => {
+      rafId = null;
+      const maxScroll = container.scrollHeight - container.clientHeight;
+      const raw = maxScroll > 8 ? Math.min(1, Math.max(0, container.scrollTop / maxScroll)) : 0;
+      const quantized = raw >= 0.985 ? 1 : raw <= 0.01 ? 0 : Math.round(raw * 50) / 50;
+      if (quantized !== lastReported) {
+        lastReported = quantized;
+        onPageScrollProgressRef.current?.(quantized);
+      }
+    };
+
+    const handleProgressScroll = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(emitProgress);
+    };
+
+    container.addEventListener('scroll', handleProgressScroll, { passive: true });
+    return () => {
+      container.removeEventListener('scroll', handleProgressScroll);
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+    };
+  }, [pageNumber, targetLang]);
 
   // Group SentenceSpans by blockId for O(1) lookup during render
   const sentencesByBlock = useMemo(() => {
@@ -2020,81 +2045,6 @@ const TranslatedReaderPaneInner: React.FC<TranslatedReaderPaneProps> = ({
           )}
         </div>
       </div>
-
-      {/* Reading Pace & Chapter Time-to-Finish Strip */}
-      {readingSpeed && (
-        <div
-          dir="ltr"
-          className="px-3 sm:px-4 min-h-[32px] py-1 border-b border-stone-200/80 sepia:border-[#DFD4BC] dark:border-stone-800/80 bg-[#F5F3EE]/85 sepia:bg-[#F1E8D2]/90 dark:bg-[#11100F] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-[11px] text-stone-600 sepia:text-[#5B4B3A] dark:text-stone-400 shrink-0"
-        >
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
-            <span
-              className="inline-flex items-center gap-1.5 font-medium text-stone-700 sepia:text-[#443527] dark:text-stone-200 whitespace-nowrap"
-              title={
-                readingSpeed.isMeasured
-                  ? `Personal average calculated from your last ${readingSpeed.sampleCount} timed ${
-                      readingSpeed.sampleCount === 1 ? 'page turn' : 'page turns'
-                    }${
-                      readingSpeed.lastPageWpm
-                        ? ` (last page: ${readingSpeed.lastPageWpm} WPM)`
-                        : ''
-                    }`
-                  : 'Default estimate — turns into your personal reading speed automatically as you turn pages'
-              }
-            >
-              <Gauge className="w-3.5 h-3.5 text-amber-700 dark:text-amber-500 shrink-0" />
-              <span className="font-mono-num">
-                {readingSpeed.isMeasured ? '' : '~'}
-                {readingSpeed.averageWpm} WPM
-              </span>
-              <span className="text-stone-500 sepia:text-[#6E5C49] dark:text-stone-400 font-normal">
-                {readingSpeed.isMeasured
-                  ? `(${readingSpeed.sampleCount} ${
-                      readingSpeed.sampleCount === 1 ? 'page' : 'pages'
-                    })`
-                  : '(est.)'}
-              </span>
-            </span>
-
-            {chapterReadingEstimate && (
-              <>
-                <span className="text-stone-300 dark:text-stone-700 select-none">·</span>
-                <span
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap"
-                  title={`Estimated time to finish "${chapterReadingEstimate.chapterTitle}" (${chapterReadingEstimate.remainingPages} of ${chapterReadingEstimate.totalPages} pages left, ~${chapterReadingEstimate.remainingWords.toLocaleString()} words at ${readingSpeed.averageWpm} WPM)`}
-                >
-                  <Clock className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 shrink-0" />
-                  <span className="font-medium text-stone-800 sepia:text-[#3B2F23] dark:text-stone-200 font-mono-num">
-                    ~{formatReadingDuration(chapterReadingEstimate.remainingMinutes)}
-                  </span>
-                  <span>left in chapter</span>
-                  <span className="hidden sm:inline text-stone-400 dark:text-stone-500 font-mono-num">
-                    ({chapterReadingEstimate.remainingPages}p)
-                  </span>
-                </span>
-              </>
-            )}
-
-            {!readingSpeed.isMeasured && (
-              <span className="hidden xl:inline text-stone-400 dark:text-stone-500 truncate">
-                · Turn pages to calibrate your pace
-              </span>
-            )}
-          </div>
-
-          {readingSpeed.isMeasured && onResetReadingSpeed && (
-            <button
-              type="button"
-              onClick={onResetReadingSpeed}
-              className="inline-flex items-center gap-1 text-[11px] text-stone-500 hover:text-stone-800 dark:text-stone-400 dark:hover:text-stone-200 transition-colors cursor-pointer shrink-0"
-              title="Reset recorded reading speed history"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span className="hidden sm:inline">Reset pace</span>
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Global Book-Wide Search Panel */}
       {searchOpen && (

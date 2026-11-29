@@ -97,6 +97,7 @@ interface PdfViewerPaneProps {
   pendingOcrReview?: PendingOcrReview | null;
   onBookMetadataUpdated?: (updatedBook: StoredBook) => void;
   onReachPageEnd?: () => void;
+  onPageScrollProgress?: (ratio: number) => void;
   isVisible?: boolean;
 }
 
@@ -134,6 +135,7 @@ const PdfViewerPaneInner: React.FC<PdfViewerPaneProps> = ({
   pendingOcrReview = null,
   onBookMetadataUpdated,
   onReachPageEnd,
+  onPageScrollProgress,
   isVisible = true,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -405,18 +407,34 @@ const PdfViewerPaneInner: React.FC<PdfViewerPaneProps> = ({
     setZoom((z) => Math.min(2.0, Number((z + 0.15).toFixed(2))));
   }, []);
 
+  const lastScrollProgressRef = useRef(-1);
+  useEffect(() => {
+    lastScrollProgressRef.current = -1;
+  }, [bookId, pageNumber]);
+
   const handleViewportScroll = useCallback(
     (e: React.UIEvent<HTMLDivElement>) => {
+      const el = e.currentTarget;
+      const maxScroll = el.scrollHeight - el.clientHeight;
+
+      if (onPageScrollProgress && maxScroll > 20) {
+        const raw = Math.min(1, Math.max(0, el.scrollTop / maxScroll));
+        const quantized = raw >= 0.985 ? 1 : raw <= 0.01 ? 0 : Math.round(raw * 50) / 50;
+        if (quantized !== lastScrollProgressRef.current) {
+          lastScrollProgressRef.current = quantized;
+          onPageScrollProgress(quantized);
+        }
+      }
+
       if (!onReachPageEnd || pageNumber >= numPages) return;
       if (pdfEndTriggeredPageRef.current === pageNumber) return;
-      const el = e.currentTarget;
       const distanceFromBottom = el.scrollHeight - (el.scrollTop + el.clientHeight);
       if (el.scrollTop > 20 && distanceFromBottom <= 120) {
         pdfEndTriggeredPageRef.current = pageNumber;
         onReachPageEnd();
       }
     },
-    [onReachPageEnd, pageNumber, numPages]
+    [onReachPageEnd, onPageScrollProgress, pageNumber, numPages]
   );
 
   // Referentially stable annotation mutations (preserve React.memo on PdfAnnotationLayer)

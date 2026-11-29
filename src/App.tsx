@@ -27,6 +27,7 @@ import {
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { DiscoverView, type DiscoverBookAction } from './components/DiscoverView';
 import { QuranStudioView } from './components/QuranStudioView';
+import { ChapterProgressTracker } from './components/ChapterProgressTracker';
 import { ChapterSidebar } from './components/ChapterSidebar';
 import { PdfViewerPane, type PendingOcrReview } from './components/PdfViewerPane';
 import {
@@ -151,6 +152,7 @@ export default function App() {
   const [readingSpeed, setReadingSpeed] = useState<ReadingSpeedSnapshot>(() =>
     getReadingSpeedSnapshot()
   );
+  const [readerScrollProgress, setReaderScrollProgress] = useState<number>(0);
 
   // Navigation & Reading Themes (Light Paper, Sepia, OLED Dark)
   const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
@@ -2841,6 +2843,9 @@ export default function App() {
         wpm: readingSpeed.averageWpm,
         knownPageWordCounts: allBookPageWordCounts,
         fallbackWordsPerPage: bookFallbackWordsPerPage,
+        bookFallback: activeBook
+          ? { title: activeBook.title, numPages: activeBook.numPages }
+          : null,
       }),
     [
       currentChapter,
@@ -2848,8 +2853,20 @@ export default function App() {
       readingSpeed.averageWpm,
       allBookPageWordCounts,
       bookFallbackWordsPerPage,
+      activeBook,
     ]
   );
+
+  // Reset intra-page scroll progress whenever switching books or pages
+  useEffect(() => {
+    setReaderScrollProgress(0);
+  }, [activeBookId, currentPage]);
+
+  const handlePageScrollProgress = useCallback((ratio: number) => {
+    setReaderScrollProgress((prev) =>
+      Math.abs(prev - ratio) >= 0.02 || ratio === 0 || ratio === 1 ? ratio : prev
+    );
+  }, []);
 
   const handleResetReadingSpeed = useCallback(() => {
     setReadingSpeed(resetReadingSpeedHistory());
@@ -4117,9 +4134,19 @@ export default function App() {
             </div>
           )
         ) : (
-          /* Split-Screen Desktop / Tabbed Mobile Reader */
-          <div className="flex-1 flex min-h-0 min-h-[calc(100dvh-190px)] lg:h-[calc(100vh-160px)] w-full max-w-full">
-            {/* Desktop Collapsible Chapters & Bookmarks Sidebar */}
+          /* Split-Screen Desktop / Tabbed Mobile Reader with Visual Chapter Progress Tracker */
+          <div className="flex-1 flex flex-col min-h-0 min-h-[calc(100dvh-190px)] lg:h-[calc(100vh-160px)] w-full max-w-full">
+            {chapterReadingEstimate && (
+              <ChapterProgressTracker
+                estimate={chapterReadingEstimate}
+                readingSpeed={readingSpeed}
+                currentPageScrollProgress={readerScrollProgress}
+                onSelectPage={handleSelectReaderPage}
+                onResetReadingSpeed={handleResetReadingSpeed}
+              />
+            )}
+            <div className="flex-1 flex min-h-0 w-full max-w-full">
+              {/* Desktop Collapsible Chapters & Bookmarks Sidebar */}
             {sidebarOpen && (
               <div className="hidden lg:block w-[272px] shrink-0 h-full overflow-hidden">
                 <Profiler id="ChapterSidebar" onRender={onChapterSidebarProfile}>
@@ -4210,6 +4237,7 @@ export default function App() {
                     onChangeOcrScriptMode={setOcrScriptMode}
                     pendingOcrReview={activePendingOcrReview}
                     onReachPageEnd={handleReachPageEnd}
+                    onPageScrollProgress={handlePageScrollProgress}
                     isVisible={isDesktopViewport || mobilePane === 'pdf'}
                     onBookMetadataUpdated={syncUpdatedBookInState}
                   />
@@ -4255,9 +4283,7 @@ export default function App() {
                     onExportHighlights={handleExportHighlightsSheet}
                     onShareQuote={handleShareQuoteFromReader}
                     onOpenShareStudio={handleOpenShareStudio}
-                    readingSpeed={readingSpeed}
-                    chapterReadingEstimate={chapterReadingEstimate}
-                    onResetReadingSpeed={handleResetReadingSpeed}
+                    onPageScrollProgress={handlePageScrollProgress}
                     bookId={activeBook.id}
                     pdf={loadedPdf}
                     chapters={activeBook.chapters}
@@ -4294,6 +4320,7 @@ export default function App() {
                   />
                 </div>
               )}
+            </div>
             </div>
           </div>
         )}
