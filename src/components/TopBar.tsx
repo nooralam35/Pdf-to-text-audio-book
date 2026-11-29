@@ -13,10 +13,10 @@ interface TopBarProps {
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'discover', label: 'World Books' },
-  { id: 'quran', label: 'Quran' },
   { id: 'reader', label: 'Reader' },
   { id: 'library', label: 'Library' },
   { id: 'export', label: 'Export PDF' },
+  { id: 'quran', label: 'Quran' },
 ];
 
 const TopBarInner: React.FC<TopBarProps> = ({
