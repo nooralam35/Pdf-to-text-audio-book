@@ -3315,6 +3315,294 @@ Follow these strict fidelity rules:
     }
   });
 
+  // ---------------------------------------------------------------------------
+  // MODULE 6: Authentic Holy Quran Mushaf, Color Tajweed, Qari Audio & Translations
+  // ---------------------------------------------------------------------------
+  const ALLOWED_QURAN_RECITERS = new Set<string>([
+    'ar.alafasy',
+    'ar.husary',
+    'ar.husarymujawwad',
+    'ar.abdurrahmaansudais',
+    'ar.mahermuaiqly',
+    'ar.shaatree',
+    'ar.abdulsamad',
+    'ar.abdullahbasfar',
+    'ar.hudhaify',
+  ]);
+
+  // Verified native Quran translation editions on AlQuran Cloud
+  const QURAN_TRANSLATION_EDITIONS: Record<string, { edition: string; label: string }> = {
+    en: { edition: 'en.sahih', label: 'Sahih International' },
+    hi: { edition: 'hi.hindi', label: 'Suhel Farooq Khan & Saifur Rahman Nadwi' },
+    ur: { edition: 'ur.jalandhry', label: 'Fateh Muhammad Jalandhry' },
+    bn: { edition: 'bn.bengali', label: 'Muhiuddin Khan' },
+    ta: { edition: 'ta.tamil', label: 'Jan Turst Foundation' },
+    ml: { edition: 'ml.abdulhameed', label: 'Cheriyamundam Abdul Hameed' },
+    fr: { edition: 'fr.hamidullah', label: 'Muhammad Hamidullah' },
+    es: { edition: 'es.cortes', label: 'Julio Cortes' },
+    de: { edition: 'de.aburida', label: 'Abu Rida' },
+    pt: { edition: 'pt.elhayek', label: 'Samir El-Hayek' },
+    it: { edition: 'it.piccardo', label: 'Hamza Roberto Piccardo' },
+    ru: { edition: 'ru.kuliev', label: 'Elmir Kuliev' },
+    tr: { edition: 'tr.ates', label: 'Suleyman Ates' },
+    id: { edition: 'id.indonesian', label: 'Indonesian Ministry of Religious Affairs' },
+    fa: { edition: 'fa.ayati', label: 'AbdolMohammad Ayati' },
+    zh: { edition: 'zh.jian', label: 'Ma Jian' },
+    ja: { edition: 'ja.japanese', label: 'Japanese Quran Translation' },
+    ko: { edition: 'ko.korean', label: 'Korean Quran Translation' },
+    th: { edition: 'th.thai', label: 'King Fahad Quran Complex' },
+    ar: { edition: 'ar.muyassar', label: 'Tafsir Al-Muyassar (Arabic)' },
+  };
+
+  let quranSurahsCache: { payload: unknown; expiresAt: number } | null = null;
+  const quranSurahDetailCache = new Map<string, { payload: unknown; expiresAt: number }>();
+  const QURAN_DETAIL_CACHE_MAX = 80;
+  const QURAN_DETAIL_CACHE_TTL_MS = 60 * 60 * 1000;
+
+  // GET /api/quran/surahs — Complete 114-Surah index
+  app.get('/api/quran/surahs', async (_req, res) => {
+    try {
+      if (quranSurahsCache && quranSurahsCache.expiresAt > Date.now()) {
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.json(quranSurahsCache.payload);
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
+      let upstream: Response;
+      try {
+        upstream = await fetch('https://api.alquran.cloud/v1/surah', {
+          signal: controller.signal,
+          headers: { Accept: 'application/json', 'User-Agent': 'BhashaBook/1.0' },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!upstream.ok) {
+        return res.status(502).json({ error: `Quran index unavailable (${upstream.status}).` });
+      }
+      const json = (await upstream.json()) as {
+        code?: number;
+        data?: Array<{
+          number: number;
+          name: string;
+          englishName: string;
+          englishNameTranslation: string;
+          numberOfAyahs: number;
+          revelationType: string;
+        }>;
+      };
+      if (!Array.isArray(json?.data) || json.data.length === 0) {
+        return res.status(502).json({ error: 'Invalid Quran Surah index response.' });
+      }
+
+      const payload = { surahs: json.data };
+      quranSurahsCache = { payload, expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.json(payload);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load Quran Surah list.';
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  // GET /api/quran/surah/:number — Authentic Uthmani + Color Tajweed + Qari Audio + Translation
+  app.get('/api/quran/surah/:number', async (req, res) => {
+    try {
+      const surahNum = parseInt(String(req.params.number ?? ''), 10);
+      if (!Number.isInteger(surahNum) || surahNum < 1 || surahNum > 114) {
+        return res.status(400).json({ error: 'Surah number must be between 1 and 114.' });
+      }
+
+      const rawReciter = typeof req.query.reciter === 'string' ? req.query.reciter.trim() : 'ar.alafasy';
+      const reciter = ALLOWED_QURAN_RECITERS.has(rawReciter) ? rawReciter : 'ar.alafasy';
+
+      const rawLang = typeof req.query.lang === 'string' ? req.query.lang.trim().toLowerCase() : 'hi';
+      const safeLang = /^[a-z]{2,10}$/.test(rawLang) ? rawLang : 'hi';
+      const includeTransliteration = req.query.translit !== '0';
+
+      const hasNativeEdition = Object.prototype.hasOwnProperty.call(
+        QURAN_TRANSLATION_EDITIONS,
+        safeLang
+      );
+      const transInfo = hasNativeEdition
+        ? QURAN_TRANSLATION_EDITIONS[safeLang]
+        : QURAN_TRANSLATION_EDITIONS.en;
+      const needsClientTranslation = !hasNativeEdition && safeLang !== 'orig';
+
+      const cacheKey = `${surahNum}|${reciter}|${safeLang}|${includeTransliteration ? '1' : '0'}`;
+      const cached = quranSurahDetailCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        quranSurahDetailCache.delete(cacheKey);
+        quranSurahDetailCache.set(cacheKey, cached);
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+        return res.json(cached.payload);
+      }
+
+      const editionList = ['quran-uthmani', 'quran-tajweed', reciter];
+      if (safeLang !== 'orig') {
+        editionList.push(transInfo.edition);
+      }
+      if (includeTransliteration) {
+        editionList.push('en.transliteration');
+      }
+
+      const upstreamUrl = `https://api.alquran.cloud/v1/surah/${surahNum}/editions/${editionList.join(',')}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      let upstream: Response;
+      try {
+        upstream = await fetch(upstreamUrl, {
+          signal: controller.signal,
+          headers: { Accept: 'application/json', 'User-Agent': 'BhashaBook/1.0' },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (!upstream.ok) {
+        return res.status(502).json({ error: `Could not load Surah ${surahNum} (${upstream.status}).` });
+      }
+
+      type RawEdition = {
+        number: number;
+        name: string;
+        englishName: string;
+        englishNameTranslation: string;
+        revelationType: string;
+        numberOfAyahs: number;
+        edition?: { identifier?: string; englishName?: string };
+        ayahs: Array<{
+          number: number;
+          text: string;
+          audio?: string;
+          audioSecondary?: string[];
+          numberInSurah: number;
+          juz: number;
+          manzil: number;
+          page: number;
+          ruku: number;
+          sajda: boolean | { id?: number; recommended?: boolean; obligatory?: boolean };
+        }>;
+      };
+
+      const json = (await upstream.json()) as { code?: number; data?: RawEdition[] };
+      const editions = Array.isArray(json?.data) ? json.data : [];
+      if (editions.length < 3) {
+        return res.status(502).json({ error: 'Incomplete Surah data received from Quran API.' });
+      }
+
+      const uthmaniEd = editions.find((e) => e.edition?.identifier === 'quran-uthmani') ?? editions[0];
+      const tajweedEd = editions.find((e) => e.edition?.identifier === 'quran-tajweed') ?? uthmaniEd;
+      const audioEd = editions.find((e) => e.edition?.identifier === reciter) ?? editions[2];
+      const translationEd =
+        safeLang !== 'orig'
+          ? editions.find((e) => e.edition?.identifier === transInfo.edition)
+          : undefined;
+      const translitEd = includeTransliteration
+        ? editions.find((e) => e.edition?.identifier === 'en.transliteration')
+        : undefined;
+
+      const ayahs = uthmaniEd.ayahs.map((a, idx) => {
+        const cleanArabic = String(a.text ?? '').replace(/^\uFEFF/, '').trim();
+        const rawTajweed = String(tajweedEd.ayahs[idx]?.text ?? cleanArabic)
+          .replace(/^\uFEFF/, '')
+          .trim();
+        const audioItem = audioEd.ayahs[idx];
+        const primaryAudio =
+          audioItem?.audio ||
+          `https://cdn.islamic.network/quran/audio/128/${reciter}/${a.number}.mp3`;
+        const proxyAudio = `/api/quran/audio/${encodeURIComponent(reciter)}/${a.number}`;
+
+        return {
+          number: a.number,
+          numberInSurah: a.numberInSurah,
+          juz: a.juz,
+          page: a.page,
+          ruku: a.ruku,
+          sajda: Boolean(a.sajda),
+          arabicText: cleanArabic,
+          tajweedText: rawTajweed,
+          translationText: translationEd ? String(translationEd.ayahs[idx]?.text ?? '').trim() : '',
+          transliterationText: translitEd ? String(translitEd.ayahs[idx]?.text ?? '').trim() : '',
+          audioUrl: primaryAudio,
+          audioProxyUrl: proxyAudio,
+        };
+      });
+
+      const payload = {
+        number: uthmaniEd.number,
+        name: uthmaniEd.name,
+        englishName: uthmaniEd.englishName,
+        englishNameTranslation: uthmaniEd.englishNameTranslation,
+        revelationType: uthmaniEd.revelationType,
+        numberOfAyahs: uthmaniEd.numberOfAyahs,
+        reciter,
+        lang: safeLang,
+        translationSource: safeLang === 'orig' ? 'Arabic Only' : transInfo.label,
+        needsClientTranslation,
+        ayahs,
+      };
+
+      if (quranSurahDetailCache.size >= QURAN_DETAIL_CACHE_MAX) {
+        const oldest = quranSurahDetailCache.keys().next().value;
+        if (oldest !== undefined) quranSurahDetailCache.delete(oldest);
+      }
+      quranSurahDetailCache.set(cacheKey, {
+        payload,
+        expiresAt: Date.now() + QURAN_DETAIL_CACHE_TTL_MS,
+      });
+
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.json(payload);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load Surah.';
+      return res.status(502).json({ error: message });
+    }
+  });
+
+  // GET /api/quran/audio/:reciter/:ayahNumber — Allowlisted proxy fallback for authentic Qari MP3s
+  app.get('/api/quran/audio/:reciter/:ayahNumber', async (req, res) => {
+    try {
+      const reciter = String(req.params.reciter ?? '').trim();
+      const ayahNum = parseInt(String(req.params.ayahNumber ?? ''), 10);
+      if (!ALLOWED_QURAN_RECITERS.has(reciter)) {
+        return res.status(400).json({ error: 'Unsupported reciter.' });
+      }
+      if (!Number.isInteger(ayahNum) || ayahNum < 1 || ayahNum > 6236) {
+        return res.status(400).json({ error: 'Invalid ayah number.' });
+      }
+
+      const bitrates = [128, 64];
+      for (const br of bitrates) {
+        const upstreamUrl = `https://cdn.islamic.network/quran/audio/${br}/${reciter}/${ayahNum}.mp3`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 12000);
+        try {
+          const upstream = await fetch(upstreamUrl, {
+            signal: controller.signal,
+            headers: { 'User-Agent': 'BhashaBook/1.0' },
+          });
+          if (upstream.ok) {
+            const buf = Buffer.from(await upstream.arrayBuffer());
+            res.setHeader('Content-Type', 'audio/mpeg');
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+            return res.send(buf);
+          }
+        } catch {
+          // Try next bitrate
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      return res.status(404).json({ error: 'Recitation audio unavailable for this ayah.' });
+    } catch {
+      return res.status(502).json({ error: 'Audio stream failed.' });
+    }
+  });
+
   // POST /api/summarize-chapter — One-Click Chapter Summarizer & Key Takeaways (100% Free + Optional AI Upgrade)
   app.post('/api/summarize-chapter', async (req, res) => {
     try {

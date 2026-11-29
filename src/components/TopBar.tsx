@@ -2,7 +2,7 @@ import React, { useCallback, useRef } from 'react';
 import { BookOpen, Upload } from 'lucide-react';
 import { openDevDebugPanel } from '../lib/devErrorLog';
 
-export type ActiveTab = 'discover' | 'reader' | 'library' | 'export';
+export type ActiveTab = 'discover' | 'quran' | 'reader' | 'library' | 'export';
 
 interface TopBarProps {
   activeTab: ActiveTab;
@@ -13,6 +13,7 @@ interface TopBarProps {
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'discover', label: 'World Books' },
+  { id: 'quran', label: 'Quran' },
   { id: 'reader', label: 'Reader' },
   { id: 'library', label: 'Library' },
   { id: 'export', label: 'Export PDF' },
@@ -144,10 +145,10 @@ const TopBarInner: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* Mobile Full-Width 4-Tab Navigation Row (< md, zero horizontal overflow) */}
+      {/* Mobile Full-Width 5-Tab Navigation Row (< md, zero horizontal overflow) */}
       <nav
         aria-label="Mobile navigation"
-        className="md:hidden grid grid-cols-4 border-t border-stone-200/80 sepia:border-[#DFD4BC] dark:border-stone-800"
+        className="md:hidden grid grid-cols-5 border-t border-stone-200/80 sepia:border-[#DFD4BC] dark:border-stone-800"
       >
         {NAV_ITEMS.map((item) => {
           const isActive = activeTab === item.id;

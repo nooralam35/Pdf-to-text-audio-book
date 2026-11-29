@@ -26,6 +26,7 @@ import {
 } from './lib/offlineCache';
 import { TopBar, type ActiveTab } from './components/TopBar';
 import { DiscoverView, type DiscoverBookAction } from './components/DiscoverView';
+import { QuranStudioView } from './components/QuranStudioView';
 import { ChapterSidebar } from './components/ChapterSidebar';
 import { PdfViewerPane, type PendingOcrReview } from './components/PdfViewerPane';
 import {
@@ -45,6 +46,7 @@ import {
   summarizeChapterApi,
 } from './lib/bookDiscovery';
 import type { ShareQuotePayload } from './lib/highlightCardCanvas';
+import { looksLikeQuranBook } from './lib/quranClient';
 import {
   getLanguageOption,
   LANGUAGES,
@@ -3311,7 +3313,19 @@ export default function App() {
   );
 
   const handleGoToDiscover = useCallback(() => setActiveTab('discover'), []);
+  const handleGoToQuran = useCallback(() => setActiveTab('quran'), []);
   const handleGoToReader = useCallback(() => setActiveTab('reader'), []);
+  const isActiveBookQuran = useMemo(
+    () =>
+      looksLikeQuranBook(
+        activeBook?.title,
+        parsedPage?.blocks
+          .slice(0, 6)
+          .map((b) => b.text)
+          .join(' ')
+      ),
+    [activeBook?.title, parsedPage]
+  );
   const handleDismissReadyAutoPdf = useCallback(
     () => setReadyAutoPdfSafe(null),
     [setReadyAutoPdfSafe]
@@ -3896,6 +3910,18 @@ export default function App() {
                     <Zap className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Full PDF Fast</span>
                   </button>
+
+                  {activeBook && isActiveBookQuran && (
+                    <button
+                      type="button"
+                      onClick={handleGoToQuran}
+                      title="Open authentic Arabic Qari recitation, color-coded Tajweed & translation in any language"
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded border border-emerald-700/50 dark:border-emerald-600/50 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-medium cursor-pointer whitespace-nowrap"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Quran Qari</span>
+                    </button>
+                  )}
                 </>
               )}
 
@@ -4009,6 +4035,12 @@ export default function App() {
             loadingBookAction={loadingBookAction}
             onUploadPdf={handleUploadPdf}
             isUploading={isUploading}
+          />
+        ) : activeTab === 'quran' ? (
+          <QuranStudioView
+            targetLang={targetLang}
+            onChangeTargetLang={setTargetLang}
+            engine={engine}
           />
         ) : isInitializing ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 py-20 text-stone-600 dark:text-stone-400">
