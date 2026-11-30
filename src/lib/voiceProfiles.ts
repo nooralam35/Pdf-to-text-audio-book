@@ -2,7 +2,14 @@ export type GeminiPrebuiltVoiceName = 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Z
 
 export type NeuralVoiceGender = 'Female' | 'Male';
 
-export type NeuralVoiceCategory = 'Teacher' | 'Expressive' | 'Natural' | 'Calm' | 'Deep';
+export type NeuralVoiceCategory =
+  | 'Urdu'
+  | 'Arabic'
+  | 'Teacher'
+  | 'Expressive'
+  | 'Natural'
+  | 'Calm'
+  | 'Deep';
 
 export type NeuralTtsModelTier = 'flash' | 'lite';
 
@@ -15,6 +22,10 @@ export type SentenceProsodyKind =
   | 'narration';
 
 export type AiVoiceProfileId =
+  | 'urdu-female'
+  | 'urdu-male'
+  | 'arabic-female'
+  | 'arabic-male'
   | 'female-teacher'
   | 'male-teacher'
   | 'female-expressive'
@@ -43,6 +54,10 @@ export interface AiVoiceProfile {
   description: string;
   /** Expressive vocal direction passed to Gemini Neural TTS speechMetadata.style */
   style: string;
+  /** Optional native language specialization for authentic Urdu / Arabic original voices */
+  nativeLang?: 'ur' | 'ar';
+  /** Native script label shown beside the voice badge (e.g. اردو / العربية) */
+  nativeScriptLabel?: string;
   /** Default personalized playback pitch for this voice profile (0.5 .. 1.8) */
   defaultPitch: number;
   /** Default personalized playback volume for this voice profile (0.0 .. 1.0) */
@@ -53,6 +68,82 @@ export interface AiVoiceProfile {
 }
 
 export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
+  {
+    id: 'urdu-female',
+    voiceName: 'Kore',
+    modelTier: 'flash',
+    name: 'Zainab',
+    gender: 'Female',
+    category: 'Urdu',
+    tagline: 'Female · Urdu Original',
+    nativeLang: 'ur',
+    nativeScriptLabel: 'اردو',
+    description:
+      'Authentic native Urdu translator & narrator with graceful Fasih pronunciation, warm intonation, and natural Adab cadence',
+    style:
+      'Authentic native Urdu female narrator and translator speaking pure Fasih Urdu with warm human resonance, crisp pronunciation of qaf (ق), khay (خ), ghain (غ), and ayn (ع), graceful literary Adab rhythm, and clear pauses at Urdu punctuation — completely natural original voice, never robotic',
+    defaultPitch: 1.0,
+    defaultVolume: 1.0,
+    fallbackPitch: 1.0,
+    fallbackRate: 0.98,
+  },
+  {
+    id: 'urdu-male',
+    voiceName: 'Charon',
+    modelTier: 'flash',
+    name: 'Tariq',
+    gender: 'Male',
+    category: 'Urdu',
+    tagline: 'Male · Urdu Original',
+    nativeLang: 'ur',
+    nativeScriptLabel: 'اردو',
+    description:
+      'Dignified native Urdu scholar & translator with deep resonant voice, refined diction, and clear literary pauses',
+    style:
+      'Dignified native Urdu male scholar, broadcaster, and translator with deep warm baritone, authentic Lucknow-Delhi and Pakistani Fasih Urdu diction, crisp qaf/khay/ghain articulation, expressive pitch rise-and-fall, and poised pauses — completely natural original human voice',
+    defaultPitch: 0.95,
+    defaultVolume: 1.0,
+    fallbackPitch: 0.9,
+    fallbackRate: 0.96,
+  },
+  {
+    id: 'arabic-female',
+    voiceName: 'Zephyr',
+    modelTier: 'flash',
+    name: 'Layla',
+    gender: 'Female',
+    category: 'Arabic',
+    tagline: 'Female · Arabic Original',
+    nativeLang: 'ar',
+    nativeScriptLabel: 'العربية',
+    description:
+      'Authentic native Arabic (Fusha) translator with crisp Arabic makharij, poised rhythm, and warm human clarity',
+    style:
+      'Authentic native Arabic female translator and narrator speaking eloquent Modern Standard and Classical Fusha Arabic with crisp Arabic makharij (ع، ح، ق، ض، ط), warm human expressiveness, natural breathing pauses, and clear rhythmic flow — original studio voice, never robotic',
+    defaultPitch: 1.02,
+    defaultVolume: 1.0,
+    fallbackPitch: 1.04,
+    fallbackRate: 0.97,
+  },
+  {
+    id: 'arabic-male',
+    voiceName: 'Fenrir',
+    modelTier: 'flash',
+    name: 'Umar',
+    gender: 'Male',
+    category: 'Arabic',
+    tagline: 'Male · Arabic Original',
+    nativeLang: 'ar',
+    nativeScriptLabel: 'العربية',
+    description:
+      'Resonant native Arabic (Fusha) scholar & broadcaster with exact Arabic phonetics, deep warmth, and calm authority',
+    style:
+      'Authentic native Arabic male scholar, translator, and eloquent Fusha broadcaster with deep resonant baritone, exact Arabic makharij and emphatic consonants (ع، ح، خ، ق، ص، ض، ط), dignified melodic cadence, and natural pauses — pure original human voice',
+    defaultPitch: 0.94,
+    defaultVolume: 1.0,
+    fallbackPitch: 0.9,
+    fallbackRate: 0.96,
+  },
   {
     id: 'female-teacher',
     voiceName: 'Kore',
@@ -194,9 +285,11 @@ const LEGACY_VOICE_MAP: Record<string, AiVoiceProfileId> = {
 };
 
 export function getAiVoiceProfile(id: string | null | undefined): AiVoiceProfile {
-  if (!id) return AI_VOICE_PROFILES[0];
+  const defaultProfile =
+    AI_VOICE_PROFILES.find((v) => v.id === 'female-teacher') ?? AI_VOICE_PROFILES[0];
+  if (!id) return defaultProfile;
   const mappedId = LEGACY_VOICE_MAP[id] ?? id;
-  return AI_VOICE_PROFILES.find((v) => v.id === mappedId) ?? AI_VOICE_PROFILES[0];
+  return AI_VOICE_PROFILES.find((v) => v.id === mappedId) ?? defaultProfile;
 }
 
 const VOICE_PROFILE_AUDIO_STORAGE_KEY = 'bhashabook-voice-profile-audio-v1';

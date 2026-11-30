@@ -1630,6 +1630,8 @@ Follow these strict fidelity rules:
       const ttsAi = getTtsAiClient();
 
       if (ttsAi) {
+        const isUrdu = safeLang === 'ur';
+        const isArabic = safeLang === 'ar';
         const isIndic = [
           'hi',
           'sa',
@@ -1638,7 +1640,6 @@ Follow these strict fidelity rules:
           'ta',
           'te',
           'mr',
-          'ur',
           'gu',
           'pa',
           'kn',
@@ -1646,7 +1647,11 @@ Follow these strict fidelity rules:
           'or',
           'ne',
         ].includes(safeLang);
-        const languageCadence = isIndic
+        const languageCadence = isUrdu
+          ? 'Speak pure, authentic native Urdu (Fasih Urdu broadcast and literary standard) with original human vocal warmth, accurate Urdu articulation of qaf (ق), khay (خ), ghain (غ), ayn (ع), and aspirated consonants, graceful Adab rhythm, and natural pauses at Urdu full stops (۔) and commas (،) — never flat or robotic.'
+          : isArabic
+          ? 'Speak pure, authentic native Arabic (Modern Standard and Classical Fusha) with crisp Arabic makharij and articulation of ayn (ع), ha (ح), qaf (ق), dad (ض), ta (ط), and emphatic consonants, dignified natural human resonance, melodic phrasing, and clear pauses at Arabic commas (،) and full stops — never flat or robotic.'
+          : isIndic
           ? `Speak ${String(languageName).slice(0, 40)} with natural, expressive Indian educator cadence, melodic rise-and-fall intonation, clear pauses at purna viram (।) and commas, and crisp pronunciation of English technical terms.`
           : `Speak ${String(languageName).slice(0, 40)} with natural, expressive educator cadence, melodic rise-and-fall intonation, clear clause pauses, and crisp pronunciation of technical terms.`;
 

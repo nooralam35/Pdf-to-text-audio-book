@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Download,
+  Languages,
   Loader2,
   Mic,
   Pause,
@@ -61,11 +62,14 @@ import type {
   SentenceSpan,
   TranslatedPageRecord,
 } from '../types';
+import { StudioUrduArabicTranslator } from './StudioUrduArabicTranslator';
 
 type SpeechEngineMode = 'hd' | 'device';
 type TtsExpressiveness = 'calm' | 'balanced' | 'expressive';
 type NeuralVoiceFilter =
   | 'all'
+  | 'Urdu'
+  | 'Arabic'
   | 'Teacher'
   | 'Female'
   | 'Male'
@@ -160,6 +164,7 @@ interface AudiobookBarProps {
   currentChapter?: ChapterItem | null;
   chapterPageWordCounts?: Record<number, number>;
   targetLang: LanguageCode;
+  onChangeTargetLang?: (lang: LanguageCode) => void;
   parsedPage: ParsedPage | null;
   translatedPage: TranslatedPageRecord | null;
   isTranslatingPage: boolean;
@@ -195,6 +200,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
   currentChapter = null,
   chapterPageWordCounts = EMPTY_WORD_COUNTS,
   targetLang,
+  onChangeTargetLang,
   parsedPage,
   translatedPage,
   isTranslatingPage,
@@ -226,6 +232,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     return getAiVoiceProfile(saved).id;
   });
   const [neuralMenuOpen, setNeuralMenuOpen] = useState(false);
+  const [studioMode, setStudioMode] = useState<'voices' | 'translator'>('voices');
   const [neuralFilter, setNeuralFilter] = useState<NeuralVoiceFilter>('all');
   const [expressiveness, setExpressiveness] = useState<TtsExpressiveness>(() => {
     if (typeof window === 'undefined') return 'expressive';
@@ -2052,14 +2059,15 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     setPreviewStatus('loading');
     setPreviewError(null);
 
-    // Always use a rich, expressive teacher demonstration sentence in the active language so voices compare clearly & hit server cache fast
-    const sampleText = getTeacherSampleLine(effectiveAudioLang, profile.name);
+    // Native Urdu/Arabic voices preview in their authentic original language; other voices use the active reader language
+    const previewLang: LanguageCode = profile.nativeLang ?? effectiveAudioLang;
+    const sampleText = getTeacherSampleLine(previewLang, profile.name);
     const sampleKind: SentenceProsodyKind = 'question';
 
     try {
       const { url, source } = await getSentenceAudioUrl(
         sampleText,
-        effectiveAudioLang,
+        previewLang,
         profileId,
         controller.signal,
         sampleKind
@@ -2115,7 +2123,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
           window.speechSynthesis.cancel();
           const previewSettings = loadVoiceProfileSettings(profileId);
           const utter = new SpeechSynthesisUtterance(sampleText);
-          utter.lang = langOption.speechLang;
+          utter.lang = getLanguageOption(previewLang).speechLang;
           utter.rate = rateRef.current;
           utter.pitch = previewSettings.pitch;
           utter.volume = previewSettings.volume;
@@ -3153,9 +3161,9 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
                           </h3>
                           <p className="text-[11px] text-amber-800 dark:text-amber-400 truncate">
                             {isNeuralEngineActive
-                              ? 'Gemini 3.8 Neural · Teacher Intonation'
+                              ? 'Gemini 3.8 Neural · Original Human Voices'
                               : isOnline
-                              ? 'Gemini 3.8 Neural · Ready'
+                              ? 'Gemini 3.8 Neural · Urdu, Arabic & Global Ready'
                               : 'Offline Cached & Device Voice'}
                           </p>
                         </div>
@@ -3172,243 +3180,334 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
                         </button>
                       </div>
 
-                      {/* Delivery Style (Teacher / Narrator / Energetic) */}
-                      <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-stone-200/70 sepia:bg-[#EBE0C7] dark:bg-stone-800/80">
-                        {VOICE_STYLE_PREFERENCES.map((opt) => {
-                          const active = voiceStylePreference === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => handleStylePreferenceSelect(opt.id)}
-                              className={`h-8 px-2 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                                active
-                                  ? 'bg-white sepia:bg-[#FBF6E9] dark:bg-stone-950 text-stone-950 dark:text-stone-50 shadow-xs'
-                                  : 'text-stone-600 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      {/* Expressiveness & Adaptive Intonation Row */}
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <div className="inline-flex items-center gap-1">
-                          <span className="text-stone-500 dark:text-stone-400 mr-0.5 whitespace-nowrap">
-                            Tone:
-                          </span>
-                          {(
-                            [
-                              { id: 'calm', label: 'Calm' },
-                              { id: 'balanced', label: 'Balanced' },
-                              { id: 'expressive', label: 'Teacher' },
-                            ] as const
-                          ).map((lvl) => (
-                            <button
-                              key={lvl.id}
-                              type="button"
-                              onClick={() => handleExpressivenessChange(lvl.id)}
-                              className={`h-7 px-2 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                                expressiveness === lvl.id
-                                  ? 'bg-amber-700 text-white'
-                                  : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/70 dark:hover:bg-stone-800'
-                              }`}
-                            >
-                              {lvl.label}
-                            </button>
-                          ))}
-                        </div>
-
+                      {/* Studio Mode Switcher: Voices vs Urdu/Arabic Original Voice Translator */}
+                      <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-stone-200/75 sepia:bg-[#EBE0C7] dark:bg-stone-800/80">
                         <button
                           type="button"
-                          onClick={handleAdaptiveProsodyToggle}
-                          aria-pressed={adaptiveProsody}
-                          title="Automatically adjust vocal rise-and-fall for headings, questions, lists, and explanations"
-                          className={`h-7 px-2 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                            adaptiveProsody
-                              ? 'border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300'
-                              : 'border-stone-300 dark:border-stone-700 text-stone-500 dark:text-stone-400'
+                          onClick={() => setStudioMode('voices')}
+                          className={`h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                            studioMode === 'voices'
+                              ? 'bg-white sepia:bg-[#FBF6E9] dark:bg-stone-950 text-stone-950 dark:text-stone-50 shadow-xs'
+                              : 'text-stone-600 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200'
                           }`}
                         >
-                          Auto-Tone: {adaptiveProsody ? 'On' : 'Off'}
+                          <AudioLines className="w-3.5 h-3.5 shrink-0" />
+                          <span>Original Voices</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopNeuralPreview();
+                            setStudioMode('translator');
+                          }}
+                          className={`h-8 px-2.5 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                            studioMode === 'translator'
+                              ? 'bg-white sepia:bg-[#FBF6E9] dark:bg-stone-950 text-stone-950 dark:text-stone-50 shadow-xs'
+                              : 'text-stone-600 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200'
+                          }`}
+                        >
+                          <Languages className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+                          <span>Urdu / Arabic</span>
                         </button>
                       </div>
 
-                      {/* Single-Line Scrollable Voice Filter Tabs (No 2-line wrapping) */}
-                      <div className="flex items-center gap-1 overflow-x-auto pb-0.5 -mx-1 px-1">
-                        {(
-                          [
-                            'all',
-                            'Teacher',
-                            'Female',
-                            'Male',
-                            'Expressive',
-                            'Natural',
-                            'Calm',
-                            'Deep',
-                          ] as const
-                        ).map((tab) => (
-                          <button
-                            key={tab}
-                            type="button"
-                            onClick={() => setNeuralFilter(tab)}
-                            className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                              neuralFilter === tab
-                                ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
-                                : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/70 dark:hover:bg-stone-800'
-                            }`}
-                          >
-                            {tab === 'all' ? 'All' : tab}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                      {studioMode === 'voices' && (
+                        <>
+                          {/* Delivery Style (Teacher / Narrator / Energetic) */}
+                          <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-stone-200/70 sepia:bg-[#EBE0C7] dark:bg-stone-800/80">
+                            {VOICE_STYLE_PREFERENCES.map((opt) => {
+                              const active = voiceStylePreference === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => handleStylePreferenceSelect(opt.id)}
+                                  className={`h-8 px-2 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                    active
+                                      ? 'bg-white sepia:bg-[#FBF6E9] dark:bg-stone-950 text-stone-950 dark:text-stone-50 shadow-xs'
+                                      : 'text-stone-600 dark:text-stone-400 hover:text-stone-950 dark:hover:text-stone-200'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                          </div>
 
-                    {/* Inline Preview Feedback Banner (Always Visible Inside Studio) */}
-                    {(previewError || previewingNeuralId) && (
-                      <div
-                        className={`px-4 py-2 text-xs border-b flex items-center justify-between gap-2 shrink-0 ${
-                          previewError
-                            ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border-amber-200/70 dark:border-amber-900/50'
-                            : 'bg-stone-100/90 sepia:bg-[#F1E6CC] dark:bg-stone-800/70 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          {previewError ? (
-                            <span className="truncate">{previewError}</span>
-                          ) : previewStatus === 'loading' ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-700 dark:text-amber-400 shrink-0" />
-                              <span className="truncate">
-                                Generating {getAiVoiceProfile(previewingNeuralId).name} neural voice ({langOption.name})…
+                          {/* Expressiveness & Adaptive Intonation Row */}
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <div className="inline-flex items-center gap-1">
+                              <span className="text-stone-500 dark:text-stone-400 mr-0.5 whitespace-nowrap">
+                                Tone:
                               </span>
-                            </>
-                          ) : (
-                            <>
-                              <AudioLines className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
-                              <span className="truncate">
-                                Playing {getAiVoiceProfile(previewingNeuralId).name} sample ({langOption.name})
-                              </span>
-                            </>
-                          )}
-                        </div>
-                        {previewingNeuralId && (
-                          <button
-                            type="button"
-                            onClick={stopNeuralPreview}
-                            className="text-xs font-medium text-amber-800 dark:text-amber-400 underline shrink-0 cursor-pointer"
-                          >
-                            Stop
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Scrollable Neural Voice Profile List */}
-                    <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-stone-200/70 sepia:divide-[#DFD4BC]/80 dark:divide-stone-800/80">
-                      {filteredNeuralVoices.map((profile) => {
-                        const isSelected = profile.id === aiVoiceProfileId;
-                        const isPreviewing = previewingNeuralId === profile.id;
-                        const isLoadingPreview = isPreviewing && previewStatus === 'loading';
-                        const isPlayingPreview = isPreviewing && previewStatus === 'playing';
-
-                        return (
-                          <div
-                            key={profile.id}
-                            role="button"
-                            tabIndex={0}
-                            aria-pressed={isSelected}
-                            onClick={() => handleVoiceProfileChange(profile.id, false)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter' || e.key === ' ') {
-                                e.preventDefault();
-                                handleVoiceProfileChange(profile.id, false);
-                              }
-                            }}
-                            className={`px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-amber-50/90 sepia:bg-[#EFE3C8] dark:bg-amber-950/30'
-                                : 'hover:bg-stone-100/80 sepia:hover:bg-[#F3E9D2] dark:hover:bg-stone-800/60'
-                            }`}
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-sm font-semibold text-stone-950 sepia:text-[#2F241A] dark:text-stone-50">
-                                  {profile.name}
-                                </span>
-                                <span className="text-xs font-medium text-amber-800 dark:text-amber-400">
-                                  {profile.tagline}
-                                </span>
-                                {isSelected && (
-                                  <Check className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
-                                )}
-                              </div>
-                              <p className="mt-0.5 text-xs leading-snug text-stone-600 sepia:text-[#6E5A47] dark:text-stone-400">
-                                {profile.description}
-                              </p>
-                              <div className="mt-1 flex items-center gap-1.5 text-[11px] font-mono-num tabular-nums text-stone-500 dark:text-stone-400">
-                                <span>
-                                  Pitch{' '}
-                                  {(isSelected ? pitch : loadVoiceProfileSettings(profile.id).pitch)
-                                    .toFixed(2)
-                                    .replace(/0$/, '')}
-                                  x
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span>
-                                  Vol{' '}
-                                  {Math.round(
-                                    (isSelected
-                                      ? volume
-                                      : loadVoiceProfileSettings(profile.id).volume) * 100
-                                  )}
-                                  %
-                                </span>
-                              </div>
+                              {(
+                                [
+                                  { id: 'calm', label: 'Calm' },
+                                  { id: 'balanced', label: 'Balanced' },
+                                  { id: 'expressive', label: 'Teacher' },
+                                ] as const
+                              ).map((lvl) => (
+                                <button
+                                  key={lvl.id}
+                                  type="button"
+                                  onClick={() => handleExpressivenessChange(lvl.id)}
+                                  className={`h-7 px-2 rounded text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                                    expressiveness === lvl.id
+                                      ? 'bg-amber-700 text-white'
+                                      : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/70 dark:hover:bg-stone-800'
+                                  }`}
+                                >
+                                  {lvl.label}
+                                </button>
+                              ))}
                             </div>
 
                             <button
                               type="button"
-                              onClick={(e) => handlePreviewNeuralVoice(profile.id, e)}
-                              title={
-                                isPreviewing
-                                  ? `Stop ${profile.name} preview`
-                                  : `Listen to ${profile.name} (${profile.tagline}) sample`
-                              }
-                              aria-label={
-                                isPreviewing
-                                  ? `Stop ${profile.name} preview`
-                                  : `Preview ${profile.name} neural voice`
-                              }
-                              className={`min-h-[40px] min-w-[78px] px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border text-xs font-medium shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
-                                isPreviewing
-                                  ? 'border-amber-700 bg-amber-700 text-white'
-                                  : 'border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#22211E] text-stone-800 dark:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800'
+                              onClick={handleAdaptiveProsodyToggle}
+                              aria-pressed={adaptiveProsody}
+                              title="Automatically adjust vocal rise-and-fall for headings, questions, lists, and explanations"
+                              className={`h-7 px-2 rounded border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                adaptiveProsody
+                                  ? 'border-amber-700/60 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300'
+                                  : 'border-stone-300 dark:border-stone-700 text-stone-500 dark:text-stone-400'
                               }`}
                             >
-                              {isLoadingPreview ? (
+                              Auto-Tone: {adaptiveProsody ? 'On' : 'Off'}
+                            </button>
+                          </div>
+
+                          {/* Single-Line Scrollable Voice Filter Tabs (Includes Urdu & Arabic Original Voices) */}
+                          <div className="flex items-center gap-1 overflow-x-auto pb-0.5 -mx-1 px-1">
+                            {(
+                              [
+                                'all',
+                                'Urdu',
+                                'Arabic',
+                                'Teacher',
+                                'Female',
+                                'Male',
+                                'Expressive',
+                                'Natural',
+                                'Calm',
+                                'Deep',
+                              ] as const
+                            ).map((tab) => (
+                              <button
+                                key={tab}
+                                type="button"
+                                onClick={() => setNeuralFilter(tab)}
+                                className={`h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                                  neuralFilter === tab
+                                    ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
+                                    : 'text-stone-600 dark:text-stone-400 hover:bg-stone-200/70 dark:hover:bg-stone-800'
+                                }`}
+                              >
+                                {tab === 'all' ? 'All' : tab}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {studioMode === 'translator' ? (
+                      <StudioUrduArabicTranslator
+                        aiAvailable={aiAvailable}
+                        isOnline={isOnline}
+                        activePageSampleText={
+                          (activeSentenceIndex !== null && sentences[activeSentenceIndex]?.text) ||
+                          parsedPage?.blocks
+                            .slice(0, 3)
+                            .map((b) => b.text)
+                            .join(' ') ||
+                          ''
+                        }
+                        playbackRate={rate}
+                        volume={volume}
+                        expressiveness={expressiveness}
+                        onStopOtherPlayback={() => {
+                          stopNeuralPreview();
+                          if (isSpeakingRef.current) stopPlayback(false);
+                        }}
+                        onApplyBookLanguageAndVoice={(lang, profileId) => {
+                          handleVoiceProfileChange(profileId, false);
+                          onChangeTargetLang?.(lang);
+                          onNarrationSourceChange('translated');
+                          setStudioMode('voices');
+                          setNeuralMenuOpen(false);
+                        }}
+                      />
+                    ) : (
+                      <>
+                        {/* Inline Preview Feedback Banner (Always Visible Inside Studio) */}
+                        {(previewError || previewingNeuralId) && (
+                          <div
+                            className={`px-4 py-2 text-xs border-b flex items-center justify-between gap-2 shrink-0 ${
+                              previewError
+                                ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border-amber-200/70 dark:border-amber-900/50'
+                                : 'bg-stone-100/90 sepia:bg-[#F1E6CC] dark:bg-stone-800/70 text-stone-800 dark:text-stone-200 border-stone-200 dark:border-stone-700'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              {previewError ? (
+                                <span className="truncate">{previewError}</span>
+                              ) : previewStatus === 'loading' ? (
                                 <>
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  <span>Wait</span>
-                                </>
-                              ) : isPlayingPreview ? (
-                                <>
-                                  <Square className="w-3 h-3 fill-current" />
-                                  <span>Stop</span>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-700 dark:text-amber-400 shrink-0" />
+                                  <span className="truncate">
+                                    Generating {getAiVoiceProfile(previewingNeuralId).name} original voice (
+                                    {
+                                      getLanguageOption(
+                                        getAiVoiceProfile(previewingNeuralId).nativeLang ??
+                                          effectiveAudioLang
+                                      ).name
+                                    }
+                                    )…
+                                  </span>
                                 </>
                               ) : (
                                 <>
-                                  <Play className="w-3.5 h-3.5" />
-                                  <span>Test</span>
+                                  <AudioLines className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+                                  <span className="truncate">
+                                    Playing {getAiVoiceProfile(previewingNeuralId).name} original voice (
+                                    {
+                                      getLanguageOption(
+                                        getAiVoiceProfile(previewingNeuralId).nativeLang ??
+                                          effectiveAudioLang
+                                      ).name
+                                    }
+                                    )
+                                  </span>
                                 </>
                               )}
-                            </button>
+                            </div>
+                            {previewingNeuralId && (
+                              <button
+                                type="button"
+                                onClick={stopNeuralPreview}
+                                className="text-xs font-medium text-amber-800 dark:text-amber-400 underline shrink-0 cursor-pointer"
+                              >
+                                Stop
+                              </button>
+                            )}
                           </div>
-                        );
-                      })}
-                    </div>
+                        )}
+
+                        {/* Scrollable Neural Voice Profile List */}
+                        <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-stone-200/70 sepia:divide-[#DFD4BC]/80 dark:divide-stone-800/80">
+                          {filteredNeuralVoices.map((profile) => {
+                            const isSelected = profile.id === aiVoiceProfileId;
+                            const isPreviewing = previewingNeuralId === profile.id;
+                            const isLoadingPreview = isPreviewing && previewStatus === 'loading';
+                            const isPlayingPreview = isPreviewing && previewStatus === 'playing';
+
+                            return (
+                              <div
+                                key={profile.id}
+                                role="button"
+                                tabIndex={0}
+                                aria-pressed={isSelected}
+                                onClick={() => handleVoiceProfileChange(profile.id, false)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    handleVoiceProfileChange(profile.id, false);
+                                  }
+                                }}
+                                className={`px-4 py-3 flex items-center justify-between gap-3 transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-amber-50/90 sepia:bg-[#EFE3C8] dark:bg-amber-950/30'
+                                    : 'hover:bg-stone-100/80 sepia:hover:bg-[#F3E9D2] dark:hover:bg-stone-800/60'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="text-sm font-semibold text-stone-950 sepia:text-[#2F241A] dark:text-stone-50">
+                                      {profile.name}
+                                    </span>
+                                    {profile.nativeScriptLabel && (
+                                      <span
+                                        className={`text-xs font-semibold text-stone-700 dark:text-stone-300 ${
+                                          profile.nativeLang === 'ur' ? 'font-urdu' : 'font-arabic'
+                                        }`}
+                                      >
+                                        {profile.nativeScriptLabel}
+                                      </span>
+                                    )}
+                                    <span className="text-xs font-medium text-amber-800 dark:text-amber-400">
+                                      {profile.tagline}
+                                    </span>
+                                    {isSelected && (
+                                      <Check className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 text-xs leading-snug text-stone-600 sepia:text-[#6E5A47] dark:text-stone-400">
+                                    {profile.description}
+                                  </p>
+                                  <div className="mt-1 flex items-center gap-1.5 text-[11px] font-mono-num tabular-nums text-stone-500 dark:text-stone-400">
+                                    <span>
+                                      Pitch{' '}
+                                      {(isSelected ? pitch : loadVoiceProfileSettings(profile.id).pitch)
+                                        .toFixed(2)
+                                        .replace(/0$/, '')}
+                                      x
+                                    </span>
+                                    <span aria-hidden="true">·</span>
+                                    <span>
+                                      Vol{' '}
+                                      {Math.round(
+                                        (isSelected
+                                          ? volume
+                                          : loadVoiceProfileSettings(profile.id).volume) * 100
+                                      )}
+                                      %
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={(e) => handlePreviewNeuralVoice(profile.id, e)}
+                                  title={
+                                    isPreviewing
+                                      ? `Stop ${profile.name} preview`
+                                      : `Listen to ${profile.name} (${profile.tagline}) sample`
+                                  }
+                                  aria-label={
+                                    isPreviewing
+                                      ? `Stop ${profile.name} preview`
+                                      : `Preview ${profile.name} neural voice`
+                                  }
+                                  className={`min-h-[40px] min-w-[78px] px-3 inline-flex items-center justify-center gap-1.5 rounded-lg border text-xs font-medium shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
+                                    isPreviewing
+                                      ? 'border-amber-700 bg-amber-700 text-white'
+                                      : 'border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#22211E] text-stone-800 dark:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800'
+                                  }`}
+                                >
+                                  {isLoadingPreview ? (
+                                    <>
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      <span>Wait</span>
+                                    </>
+                                  ) : isPlayingPreview ? (
+                                    <>
+                                      <Square className="w-3 h-3 fill-current" />
+                                      <span>Stop</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Play className="w-3.5 h-3.5" />
+                                      <span>Test</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    )}
 
                     {/* Studio Footer CTA Bar */}
                     <div className="px-4 py-3 border-t border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#F5F3EC] sepia:bg-[#F2E6CC] dark:bg-[#141312] flex items-center justify-between gap-2.5 shrink-0">

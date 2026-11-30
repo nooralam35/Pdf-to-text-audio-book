@@ -55,10 +55,9 @@ import {
   PRELOADED_OBS_BOOK_URL,
 } from './lib/languages';
 import {
-  getVoiceStylePreferenceOption,
-  VOICE_STYLE_PREFERENCES,
   type VoiceStylePreference,
 } from './lib/voiceProfiles';
+import { VoiceStylePreviewList } from './components/VoiceStylePreviewList';
 import {
   detectChapters,
   detectGarbledBlocks,
@@ -3355,6 +3354,9 @@ export default function App() {
   );
   const handleCloseShareModal = useCallback(() => setShareModalPayload(null), []);
   const handleCloseMobileChapters = useCallback(() => setMobileChaptersOpen(false), []);
+  const handlePauseAudiobookForPreview = useCallback(() => {
+    audiobookControlRef.current?.pausePlayback();
+  }, []);
 
   const handleMobileDrawerSelectPage = useCallback((p: number) => {
     if (autoPlayOnPageSwitchRef.current) {
@@ -3669,45 +3671,14 @@ export default function App() {
                       </label>
                     </div>
 
-                    {/* AI Audiobook Voice Preference */}
-                    <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
-                          Voice Preference
-                        </span>
-                        <span className="text-[10px] text-stone-400 dark:text-stone-500">
-                          AI Audiobook Style
-                        </span>
-                      </div>
-                      <div
-                        role="radiogroup"
-                        aria-label="Audiobook AI voice style preference"
-                        className="grid grid-cols-3 gap-1.5 text-xs font-medium"
-                      >
-                        {VOICE_STYLE_PREFERENCES.map((opt) => {
-                          const isActive = voiceStylePreference === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              role="radio"
-                              aria-checked={isActive}
-                              onClick={() => setVoiceStylePreference(opt.id)}
-                              className={`h-8 rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                                isActive
-                                  ? 'border-amber-700 bg-amber-700 text-white'
-                                  : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
-                        {getVoiceStylePreferenceOption(voiceStylePreference).description}
-                      </p>
-                    </div>
+                    {/* AI Audiobook Voice Preference with Per-Style Preview */}
+                    <VoiceStylePreviewList
+                      value={voiceStylePreference}
+                      onChange={setVoiceStylePreference}
+                      targetLang={targetLang}
+                      isOnline={isOnline}
+                      onBeforePreview={handlePauseAudiobookForPreview}
+                    />
 
                     {/* AI Translator & Tutor Persona Settings */}
                     <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-2">
@@ -4341,6 +4312,7 @@ export default function App() {
             currentChapter={currentChapter}
             chapterPageWordCounts={chapterPageWordCounts}
             targetLang={targetLang}
+            onChangeTargetLang={setTargetLang}
             parsedPage={parsedPage}
             translatedPage={translatedPage}
             isTranslatingPage={isTranslatingPage}

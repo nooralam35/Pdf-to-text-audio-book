@@ -148,15 +148,38 @@ async function buildPdfFromPlainText(
   const pageW = 432; // Classic 6 x 9 in book trim
   const pageH = 648;
 
-  // Page 1: High-resolution cover art (fetched via safe proxy) OR archival typographic cover
+  // Page 1: High-resolution cover art (fetched via safe proxy or smart cover resolver) OR archival typographic cover
   const coverPage = pdfDoc.addPage([pageW, pageH]);
   let embeddedCover = false;
-  if (book.coverUrl) {
+  const coverEndpoints: string[] = [];
+  const isGutenbergCover =
+    typeof book.coverUrl === 'string' &&
+    /^https?:\/\/(?:www\.)?gutenberg\.org\//i.test(book.coverUrl);
+  const isArchiveScanThumb =
+    typeof book.coverUrl === 'string' &&
+    /^https?:\/\/archive\.org\/services\/img\//i.test(book.coverUrl);
+  if (book.coverUrl && !isGutenbergCover && !isArchiveScanThumb) {
+    coverEndpoints.push(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
+  }
+  if (book.title.trim().length >= 2) {
+    const resolveParams = new URLSearchParams({ title: book.title.slice(0, 140) });
+    if (book.author && !/^(unknown|various|arxiv)/i.test(book.author)) {
+      resolveParams.set('author', book.author.slice(0, 80));
+    }
+    coverEndpoints.push(`/api/books/resolve-cover?${resolveParams.toString()}`);
+  }
+  if (book.coverUrl && isGutenbergCover) {
+    coverEndpoints.push(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
+  }
+
+  for (const endpoint of coverEndpoints) {
+    if (embeddedCover) break;
     try {
-      const imgRes = await fetch(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
+      const imgRes = await fetch(endpoint);
       if (imgRes.ok) {
         const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
         const bytes = new Uint8Array(await imgRes.arrayBuffer());
+        if (bytes.byteLength < 1000) continue;
         const img = ct.includes('png') ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
         const scale = Math.min((pageW - 48) / img.width, (pageH - 72) / img.height);
         const drawW = img.width * scale;
@@ -171,7 +194,7 @@ async function buildPdfFromPlainText(
         embeddedCover = true;
       }
     } catch {
-      // Fallback to typographic cover below
+      // Try next cover candidate or fall back to typographic cover below
     }
   }
 
@@ -223,20 +246,24 @@ async function buildPdfFromPlainText(
       font: bodyFont,
       color: rgb(0.42, 0.38, 0.34),
     });
-
-    const footerLabel = `Public Domain Edition · ${book.source === 'gutenberg' ? 'Project Gutenberg' : 'Open Archive'}`;
-    const fw = metaFont.widthOfTextAtSize(footerLabel, 9);
-    coverPage.drawText(footerLabel, {
-      x: (pageW - fw) / 2,
-      y: 62,
-      size: 9,
-      font: metaFont,
-      color: rgb(0.45, 0.43, 0.4),
-    });
   }
 
+  // Strip Project Gutenberg / scan-watermark boilerplate headers & footers for clean reading
+  let cleanedRawText = rawText;
+  const pgStartMatch = cleanedRawText.match(/\*\*\*\s*START OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[\s\S]*?\*\*\*/i);
+  if (pgStartMatch && typeof pgStartMatch.index === 'number') {
+    cleanedRawText = cleanedRawText.slice(pgStartMatch.index + pgStartMatch[0].length);
+  }
+  const pgEndMatch = cleanedRawText.match(/\*\*\*\s*END OF (?:THE|THIS) PROJECT GUTENBERG EBOOK[\s\S]*/i);
+  if (pgEndMatch && typeof pgEndMatch.index === 'number') {
+    cleanedRawText = cleanedRawText.slice(0, pgEndMatch.index);
+  }
+  cleanedRawText = cleanedRawText
+    .replace(/^\s*(?:Digitized by Google|Generated on http:\/\/www\.hathitrust\.org|Original from [A-Z].*)$/gim, '')
+    .trim();
+
   // Paginate body paragraphs cleanly (cap at 180 pages for instant browser responsiveness)
-  const paragraphs = toWinAnsiSafe(rawText)
+  const paragraphs = toWinAnsiSafe(cleanedRawText || rawText)
     .split(/\n{2,}/)
     .map((p) => p.replace(/\n+/g, ' ').replace(/\s+/g, ' ').trim())
     .filter((p) => p.length > 0);

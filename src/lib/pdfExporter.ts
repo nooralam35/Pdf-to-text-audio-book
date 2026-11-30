@@ -136,9 +136,10 @@ export async function exportTranslatedPdf(
 
   const outPdf = await PDFDocument.create();
   outPdf.setTitle(`${book.title} (${langOption.name})`);
-  outPdf.setAuthor(book.author || 'BhashaBook Studio');
-  outPdf.setSubject(`Translated into ${langOption.name} with preserved layout & cover`);
-  outPdf.setCreator('BhashaBook PDF Translator');
+  if (book.author) {
+    outPdf.setAuthor(book.author);
+  }
+  outPdf.setSubject(`Translated into ${langOption.name}`);
 
   // Preserve the original book's trim dimensions (e.g., 6x9 in = 432x648 pt)
   const pageW = Math.max(420, Math.min(620, book.pageWidth || 432));
@@ -924,9 +925,10 @@ export async function exportAnnotatedPdf(
   const uniquePages = Array.from(new Set(pageNumbers)).sort((a, b) => a - b);
   const outPdf = await PDFDocument.create();
   outPdf.setTitle(`${book.title} (Annotated)`);
-  outPdf.setAuthor(book.author || 'BhashaBook Studio');
-  outPdf.setSubject('Annotated PDF pages with custom highlights, drawings, and sticky notes');
-  outPdf.setCreator('BhashaBook PDF Annotator');
+  if (book.author) {
+    outPdf.setAuthor(book.author);
+  }
+  outPdf.setSubject('Annotated PDF pages with highlights and notes');
 
   const needsCover = includeCover && !uniquePages.includes(1);
   const totalSteps = uniquePages.length + (needsCover ? 1 : 0);
