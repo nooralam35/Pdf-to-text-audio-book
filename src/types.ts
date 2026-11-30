@@ -166,6 +166,8 @@ export interface StoredBook {
   id: string;
   title: string;
   author: string;
+  publicationDate?: string;
+  publicationYear?: number;
   fileName: string;
   numPages: number;
   coverDataUrl: string;

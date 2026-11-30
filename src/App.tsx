@@ -55,13 +55,15 @@ import {
   PRELOADED_OBS_BOOK_URL,
 } from './lib/languages';
 import {
+  getVoiceStylePreferenceOption,
+  VOICE_STYLE_PREFERENCES,
   type VoiceStylePreference,
 } from './lib/voiceProfiles';
-import { VoiceStylePreviewList } from './components/VoiceStylePreviewList';
 import {
   detectChapters,
   detectGarbledBlocks,
   extractPageContent,
+  extractPdfMetadata,
   loadPdfFromBuffer,
   loadPdfFromUrl,
   renderPageToDataUrl,
@@ -654,7 +656,11 @@ export default function App() {
       onStatus?.(`Preparing chapters & cover for “${book.title}”…`);
 
       const pdf = await loadPdfFromBuffer(buffer);
-      const [{ chapters, detectedTitle, detectedAuthor }, coverRes, p1] = await Promise.all([
+      const [
+        { chapters, detectedTitle, detectedAuthor, detectedPublicationDate, detectedPublicationYear },
+        coverRes,
+        p1,
+      ] = await Promise.all([
         detectChapters(pdf),
         renderPageToDataUrl(pdf, 1, 1.25, 'image/jpeg', 0.85),
         pdf.getPage(1),
@@ -668,6 +674,12 @@ export default function App() {
         ...book,
         title: book.title || detectedTitle || 'Public Domain E-Book',
         author: book.author || detectedAuthor || '',
+        publicationDate:
+          book.publicationDate ||
+          detectedPublicationDate ||
+          (book.discoveredBook?.year ? String(book.discoveredBook.year) : undefined),
+        publicationYear:
+          book.publicationYear || detectedPublicationYear || book.discoveredBook?.year,
         fileName: fileName || book.fileName,
         numPages: pdf.numPages,
         coverDataUrl: coverRes.dataUrl || book.coverDataUrl,
@@ -746,12 +758,40 @@ export default function App() {
           )
         );
 
+        // Backfill author & publication date from PDF metadata for books saved before metadata support
+        let backfilledAuthor: string | undefined;
+        let backfilledPubDate: string | undefined;
+        let backfilledPubYear: number | undefined;
+        if (!resolvedBook.author || !resolvedBook.publicationDate) {
+          try {
+            const pdfMeta = await extractPdfMetadata(pdfDoc);
+            if (!resolvedBook.author && pdfMeta.author) {
+              backfilledAuthor = pdfMeta.author;
+            }
+            if (!resolvedBook.publicationDate && pdfMeta.publicationDate) {
+              backfilledPubDate = pdfMeta.publicationDate;
+            }
+            if (!resolvedBook.publicationYear && pdfMeta.publicationYear) {
+              backfilledPubYear = pdfMeta.publicationYear;
+            }
+          } catch {
+            // non-fatal metadata backfill
+          }
+        }
+
         const now = Date.now();
+        const metadataPatch = {
+          lastPage: targetPage,
+          lastOpenedAt: now,
+          ...(backfilledAuthor ? { author: backfilledAuthor } : {}),
+          ...(backfilledPubDate ? { publicationDate: backfilledPubDate } : {}),
+          ...(backfilledPubYear ? { publicationYear: backfilledPubYear } : {}),
+        };
         const updatedBook = stripBookBinary(
-          (await updateBookProgress(resolvedBook.id, {
-            lastPage: targetPage,
-            lastOpenedAt: now,
-          }).catch(() => undefined)) ?? { ...resolvedBook, lastPage: targetPage, lastOpenedAt: now }
+          (await updateBookProgress(resolvedBook.id, metadataPatch).catch(() => undefined)) ?? {
+            ...resolvedBook,
+            ...metadataPatch,
+          }
         );
 
         setLoadedPdf((prev) => {
@@ -890,7 +930,17 @@ export default function App() {
             pdf.cleanup().catch(() => {});
             return;
           }
-          const [{ chapters, detectedTitle, detectedAuthor }, coverRes, p1] = await Promise.all([
+          const [
+            {
+              chapters,
+              detectedTitle,
+              detectedAuthor,
+              detectedPublicationDate,
+              detectedPublicationYear,
+            },
+            coverRes,
+            p1,
+          ] = await Promise.all([
             detectChapters(pdf),
             renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
             pdf.getPage(1),
@@ -903,6 +953,8 @@ export default function App() {
             id: PRELOADED_OBS_BOOK_ID,
             title: detectedTitle || 'The OBS Superuser Guidebook',
             author: detectedAuthor || 'Paul Richards',
+            publicationDate: detectedPublicationDate,
+            publicationYear: detectedPublicationYear,
             fileName: 'OBS ADVANCED BOOK 6 x 9 in.docx.pdf',
             numPages: pdf.numPages,
             coverDataUrl: coverRes.dataUrl,
@@ -1114,7 +1166,17 @@ export default function App() {
     try {
       const buffer = await file.arrayBuffer();
       const pdf = await loadPdfFromBuffer(buffer);
-      const [{ chapters, detectedTitle, detectedAuthor }, coverRes, p1] = await Promise.all([
+      const [
+        {
+          chapters,
+          detectedTitle,
+          detectedAuthor,
+          detectedPublicationDate,
+          detectedPublicationYear,
+        },
+        coverRes,
+        p1,
+      ] = await Promise.all([
         detectChapters(pdf),
         renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
         pdf.getPage(1),
@@ -1129,6 +1191,8 @@ export default function App() {
         id: `book-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         title: detectedTitle || cleanFileTitle || 'Uploaded PDF Book',
         author: detectedAuthor || '',
+        publicationDate: detectedPublicationDate,
+        publicationYear: detectedPublicationYear,
         fileName: file.name,
         numPages: pdf.numPages,
         coverDataUrl: coverRes.dataUrl,
@@ -1388,6 +1452,8 @@ export default function App() {
             discoveredBook: book,
             title: book.title || 'Public Domain E-Book',
             author: book.author || '',
+            publicationDate: book.year ? String(book.year) : undefined,
+            publicationYear: book.year,
             fileName: `${safeSlug}.pdf`,
             numPages: Math.max(1, book.pageCount || 1),
             coverDataUrl: book.coverUrl
@@ -1438,7 +1504,17 @@ export default function App() {
         });
 
         const pdf = await loadPdfFromBuffer(buffer);
-        const [{ chapters, detectedTitle, detectedAuthor }, coverRes, p1] = await Promise.all([
+        const [
+          {
+            chapters,
+            detectedTitle,
+            detectedAuthor,
+            detectedPublicationDate,
+            detectedPublicationYear,
+          },
+          coverRes,
+          p1,
+        ] = await Promise.all([
           detectChapters(pdf),
           renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
           pdf.getPage(1),
@@ -1461,6 +1537,9 @@ export default function App() {
           discoveredBook: book,
           title: book.title || detectedTitle || 'Public Domain E-Book',
           author: book.author || detectedAuthor || '',
+          publicationDate:
+            detectedPublicationDate || (book.year ? String(book.year) : undefined),
+          publicationYear: detectedPublicationYear || book.year,
           fileName,
           numPages: pdf.numPages,
           coverDataUrl: coverRes.dataUrl,
@@ -3354,9 +3433,6 @@ export default function App() {
   );
   const handleCloseShareModal = useCallback(() => setShareModalPayload(null), []);
   const handleCloseMobileChapters = useCallback(() => setMobileChaptersOpen(false), []);
-  const handlePauseAudiobookForPreview = useCallback(() => {
-    audiobookControlRef.current?.pausePlayback();
-  }, []);
 
   const handleMobileDrawerSelectPage = useCallback((p: number) => {
     if (autoPlayOnPageSwitchRef.current) {
@@ -3671,14 +3747,45 @@ export default function App() {
                       </label>
                     </div>
 
-                    {/* AI Audiobook Voice Preference with Per-Style Preview */}
-                    <VoiceStylePreviewList
-                      value={voiceStylePreference}
-                      onChange={setVoiceStylePreference}
-                      targetLang={targetLang}
-                      isOnline={isOnline}
-                      onBeforePreview={handlePauseAudiobookForPreview}
-                    />
+                    {/* AI Audiobook Voice Preference */}
+                    <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
+                          Voice Preference
+                        </span>
+                        <span className="text-[10px] text-stone-400 dark:text-stone-500">
+                          AI Audiobook Style
+                        </span>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label="Audiobook AI voice style preference"
+                        className="grid grid-cols-3 gap-1.5 text-xs font-medium"
+                      >
+                        {VOICE_STYLE_PREFERENCES.map((opt) => {
+                          const isActive = voiceStylePreference === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={isActive}
+                              onClick={() => setVoiceStylePreference(opt.id)}
+                              className={`h-8 rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                                isActive
+                                  ? 'border-amber-700 bg-amber-700 text-white'
+                                  : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[11px] leading-snug text-stone-500 dark:text-stone-400">
+                        {getVoiceStylePreferenceOption(voiceStylePreference).description}
+                      </p>
+                    </div>
 
                     {/* AI Translator & Tutor Persona Settings */}
                     <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-2">
@@ -4112,6 +4219,11 @@ export default function App() {
                 estimate={chapterReadingEstimate}
                 readingSpeed={readingSpeed}
                 currentPageScrollProgress={readerScrollProgress}
+                bookAuthor={activeBook.author}
+                bookPublicationDate={
+                  activeBook.publicationDate ||
+                  (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
+                }
                 onSelectPage={handleSelectReaderPage}
                 onResetReadingSpeed={handleResetReadingSpeed}
               />
@@ -4123,6 +4235,11 @@ export default function App() {
                 <Profiler id="ChapterSidebar" onRender={onChapterSidebarProfile}>
                   <ChapterSidebar
                     bookTitle={activeBook.title}
+                    bookAuthor={activeBook.author}
+                    bookPublicationDate={
+                      activeBook.publicationDate ||
+                      (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
+                    }
                     numPages={activeBook.numPages}
                     chapters={activeBook.chapters}
                     currentPage={currentPage}
@@ -4151,6 +4268,11 @@ export default function App() {
                 <div className="w-80 max-w-[85vw] h-full shadow-2xl">
                   <ChapterSidebar
                     bookTitle={activeBook.title}
+                    bookAuthor={activeBook.author}
+                    bookPublicationDate={
+                      activeBook.publicationDate ||
+                      (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
+                    }
                     numPages={activeBook.numPages}
                     chapters={activeBook.chapters}
                     currentPage={currentPage}
@@ -4271,6 +4393,11 @@ export default function App() {
                 <div className="lg:hidden h-full overflow-hidden">
                   <ChapterSidebar
                     bookTitle={activeBook.title}
+                    bookAuthor={activeBook.author}
+                    bookPublicationDate={
+                      activeBook.publicationDate ||
+                      (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
+                    }
                     numPages={activeBook.numPages}
                     chapters={activeBook.chapters}
                     currentPage={currentPage}
@@ -4312,7 +4439,6 @@ export default function App() {
             currentChapter={currentChapter}
             chapterPageWordCounts={chapterPageWordCounts}
             targetLang={targetLang}
-            onChangeTargetLang={setTargetLang}
             parsedPage={parsedPage}
             translatedPage={translatedPage}
             isTranslatingPage={isTranslatingPage}

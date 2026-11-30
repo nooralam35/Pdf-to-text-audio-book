@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
+  Calendar,
   CheckCircle2,
   Download,
   FileAudio,
@@ -13,6 +14,7 @@ import {
   Printer,
   Sparkles,
   Square,
+  User,
   Zap,
 } from 'lucide-react';
 import { getLanguageOption, LANGUAGES } from '../lib/languages';
@@ -637,6 +639,28 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
                 <span className="text-xs text-stone-400">No cover preview</span>
               )}
             </div>
+
+            {(book.author || book.publicationDate || book.publicationYear) && (
+              <div className="mt-3 pt-3 border-t border-stone-200/80 dark:border-stone-800/80 space-y-1 text-xs text-stone-600 dark:text-stone-400">
+                {book.author && (
+                  <p className="flex items-center gap-1.5 min-w-0" title={`Author: ${book.author}`}>
+                    <User className="w-3.5 h-3.5 text-stone-400 dark:text-stone-500 shrink-0" />
+                    <span className="truncate font-medium text-stone-800 dark:text-stone-200">
+                      {book.author}
+                    </span>
+                  </p>
+                )}
+                {(book.publicationDate || book.publicationYear) && (
+                  <p
+                    className="flex items-center gap-1.5 font-mono-num text-[11px]"
+                    title={`Publication date: ${book.publicationDate || book.publicationYear}`}
+                  >
+                    <Calendar className="w-3.5 h-3.5 text-stone-400 dark:text-stone-500 shrink-0" />
+                    <span>Published {book.publicationDate || book.publicationYear}</span>
+                  </p>
+                )}
+              </div>
+            )}
 
             {exportMode === 'translated' ? (
               <div className="mt-4 pt-4 border-t border-stone-200/80 dark:border-stone-800/80 space-y-1.5 text-xs text-stone-600 dark:text-stone-400 font-mono-num">

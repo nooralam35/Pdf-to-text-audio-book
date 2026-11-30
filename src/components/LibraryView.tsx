@@ -3,6 +3,7 @@ import {
   ArrowUpDown,
   Bookmark,
   BookOpen,
+  Calendar,
   Compass,
   Download,
   Flame,
@@ -241,12 +242,15 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
       if (searchTokens.length === 0) return true;
       const normTitle = `${book.title ?? ''} ${book.fileName ?? ''}`.normalize('NFKC').toLowerCase();
       const normAuthor = (book.author ?? '').normalize('NFKC').toLowerCase();
+      const normPub = `${book.publicationDate ?? ''} ${book.publicationYear ?? ''}`
+        .normalize('NFKC')
+        .toLowerCase();
       const haystack =
         searchScope === 'title'
           ? normTitle
           : searchScope === 'author'
           ? normAuthor
-          : `${normTitle} ${normAuthor}`;
+          : `${normTitle} ${normAuthor} ${normPub}`;
       return searchTokens.every((token) => haystack.includes(token));
     });
 
@@ -714,12 +718,28 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                       ))}
                   </div>
 
-                  {book.author && (
-                    <p className="mt-0.5 text-xs text-stone-500 sepia:text-[#6E5A47] dark:text-stone-400 truncate">
-                      {searchScope !== 'title'
-                        ? renderHighlightedText(book.author, searchTokens)
-                        : book.author}
-                    </p>
+                  {(book.author || book.publicationDate || book.publicationYear) && (
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-stone-500 sepia:text-[#6E5A47] dark:text-stone-400">
+                      {book.author && (
+                        <span className="truncate max-w-full" title={`Author: ${book.author}`}>
+                          {searchScope !== 'title'
+                            ? renderHighlightedText(book.author, searchTokens)
+                            : book.author}
+                        </span>
+                      )}
+                      {book.author && (book.publicationDate || book.publicationYear) && (
+                        <span className="text-stone-300 dark:text-stone-600 select-none">·</span>
+                      )}
+                      {(book.publicationDate || book.publicationYear) && (
+                        <span
+                          className="inline-flex items-center gap-1 font-mono-num text-[11px] whitespace-nowrap shrink-0"
+                          title={`Published: ${book.publicationDate || book.publicationYear}`}
+                        >
+                          <Calendar className="w-3 h-3 text-stone-400 dark:text-stone-500 shrink-0" />
+                          <span>{book.publicationDate || book.publicationYear}</span>
+                        </span>
+                      )}
+                    </div>
                   )}
 
                   <p className="mt-2.5 text-xs text-stone-500 sepia:text-[#6E5A47] dark:text-stone-400 font-mono-num">

@@ -181,71 +181,21 @@ function safeExternalUrl(url?: string): string | undefined {
 
 const EMPTY_SAVED_BOOKS: StoredBook[] = [];
 
-interface JacketTheme {
+interface CleanCoverTone {
   bg: string;
-  spine: string;
-  accent: string;
-  border: string;
-  motif: 'cosmos' | 'quantum' | 'circuit' | 'botanical' | 'arch' | 'compass';
+  titleColor: string;
+  authorColor: string;
 }
 
-const JACKET_THEMES: JacketTheme[] = [
-  {
-    bg: 'linear-gradient(155deg, #0F2038 0%, #173459 55%, #0B1628 100%)',
-    spine: 'rgba(255,255,255,0.16)',
-    accent: '#E8B959',
-    border: 'rgba(232,185,89,0.45)',
-    motif: 'cosmos',
-  },
-  {
-    bg: 'linear-gradient(155deg, #27184A 0%, #3C2470 55%, #190F32 100%)',
-    spine: 'rgba(255,255,255,0.15)',
-    accent: '#C4B5FD',
-    border: 'rgba(196,181,253,0.42)',
-    motif: 'quantum',
-  },
-  {
-    bg: 'linear-gradient(155deg, #0E3330 0%, #164E49 55%, #092220 100%)',
-    spine: 'rgba(255,255,255,0.15)',
-    accent: '#5EEAD4',
-    border: 'rgba(94,234,212,0.42)',
-    motif: 'circuit',
-  },
-  {
-    bg: 'linear-gradient(155deg, #4C151F 0%, #701E2D 55%, #330C13 100%)',
-    spine: 'rgba(255,255,255,0.16)',
-    accent: '#F5CE85',
-    border: 'rgba(245,206,133,0.45)',
-    motif: 'arch',
-  },
-  {
-    bg: 'linear-gradient(155deg, #163725 0%, #215338 55%, #0E2418 100%)',
-    spine: 'rgba(255,255,255,0.15)',
-    accent: '#B7E4C7',
-    border: 'rgba(183,228,199,0.42)',
-    motif: 'botanical',
-  },
-  {
-    bg: 'linear-gradient(155deg, #3B2214 0%, #633820 55%, #26150B 100%)',
-    spine: 'rgba(255,255,255,0.16)',
-    accent: '#F6C682',
-    border: 'rgba(246,198,130,0.45)',
-    motif: 'compass',
-  },
-  {
-    bg: 'linear-gradient(155deg, #1B2838 0%, #2D435C 55%, #111A24 100%)',
-    spine: 'rgba(255,255,255,0.16)',
-    accent: '#93C5FD',
-    border: 'rgba(147,197,253,0.42)',
-    motif: 'quantum',
-  },
-  {
-    bg: 'linear-gradient(155deg, #3C1838 0%, #5B2455 55%, #260E23 100%)',
-    spine: 'rgba(255,255,255,0.15)',
-    accent: '#F9A8D4',
-    border: 'rgba(249,168,212,0.42)',
-    motif: 'cosmos',
-  },
+const CLEAN_COVER_TONES: CleanCoverTone[] = [
+  { bg: '#1B2A3D', titleColor: '#FAF8F4', authorColor: '#CBD5E1' },
+  { bg: '#2B233D', titleColor: '#FAF8F4', authorColor: '#D6D0E8' },
+  { bg: '#163532', titleColor: '#FAF8F4', authorColor: '#C2DDD9' },
+  { bg: '#471E24', titleColor: '#FAF8F4', authorColor: '#E5C9CE' },
+  { bg: '#1E3528', titleColor: '#FAF8F4', authorColor: '#C9DFD2' },
+  { bg: '#3A271B', titleColor: '#FAF8F4', authorColor: '#E0CFC2' },
+  { bg: '#24303C', titleColor: '#FAF8F4', authorColor: '#CBD5E1' },
+  { bg: '#372034', titleColor: '#FAF8F4', authorColor: '#E0CBD9' },
 ];
 
 function hashStringDeterministic(str: string): number {
@@ -257,190 +207,39 @@ function hashStringDeterministic(str: string): number {
   return Math.abs(h);
 }
 
-function pickJacketTheme(book: DiscoveredBook): JacketTheme {
-  const hay = `${book.title} ${(book.subjects ?? []).join(' ')}`.toLowerCase();
+function pickCleanCoverTone(book: DiscoveredBook): CleanCoverTone {
   const h = hashStringDeterministic(`${book.id}|${book.title}`);
-
-  // Pick subject-matched motif while varying rich hardcover palettes deterministically
-  let motif: JacketTheme['motif'] = JACKET_THEMES[h % JACKET_THEMES.length].motif;
-  let palettePool = JACKET_THEMES;
-
-  if (/astro|telescope|pulsar|galaxy|cosmolog|star|planet|space|observatory|solar/.test(hay)) {
-    motif = 'cosmos';
-    palettePool = [JACKET_THEMES[0], JACKET_THEMES[7], JACKET_THEMES[6]];
-  } else if (/quantum|string|physics|particle|collider|math|algebra|relativity|energy|qft/.test(hay)) {
-    motif = 'quantum';
-    palettePool = [JACKET_THEMES[1], JACKET_THEMES[0], JACKET_THEMES[6]];
-  } else if (/game|computer|vision|neural|ai|machine|software|algorithm|code|digital|cyber|robot|engineer/.test(hay)) {
-    motif = 'circuit';
-    palettePool = [JACKET_THEMES[2], JACKET_THEMES[6], JACKET_THEMES[1]];
-  } else if (/bio|medic|health|plant|nature|botan|ecolog|earth|life|genomic/.test(hay)) {
-    motif = 'botanical';
-    palettePool = [JACKET_THEMES[4], JACKET_THEMES[2], JACKET_THEMES[5]];
-  } else if (/map|atlas|travel|voyage|world|geo|sea|expedition|adventure/.test(hay)) {
-    motif = 'compass';
-    palettePool = [JACKET_THEMES[5], JACKET_THEMES[0], JACKET_THEMES[4]];
-  } else if (/history|novel|poem|classic|story|fiction|religion|law|philosoph|art/.test(hay)) {
-    motif = 'arch';
-    palettePool = [JACKET_THEMES[3], JACKET_THEMES[5], JACKET_THEMES[7]];
-  }
-
-  const chosen = palettePool[h % palettePool.length];
-  return { ...chosen, motif };
+  return CLEAN_COVER_TONES[h % CLEAN_COVER_TONES.length];
 }
 
-const JacketEmblemSvg: React.FC<{ motif: JacketTheme['motif']; color: string }> = ({
-  motif,
-  color,
-}) => {
-  if (motif === 'cosmos') {
-    return (
-      <svg viewBox="0 0 80 44" className="w-full h-full" aria-hidden="true">
-        <ellipse cx="40" cy="22" rx="28" ry="10" fill="none" stroke={color} strokeWidth="0.9" strokeOpacity="0.6" transform="rotate(-14 40 22)" />
-        <ellipse cx="40" cy="22" rx="18" ry="16" fill="none" stroke={color} strokeWidth="0.7" strokeOpacity="0.35" strokeDasharray="2 2" />
-        <circle cx="40" cy="22" r="5.5" fill={color} fillOpacity="0.85" />
-        <circle cx="62" cy="14" r="2" fill={color} fillOpacity="0.9" />
-        <circle cx="17" cy="29" r="1.4" fill={color} fillOpacity="0.7" />
-        <circle cx="24" cy="10" r="1" fill={color} fillOpacity="0.6" />
-        <circle cx="57" cy="34" r="1.2" fill={color} fillOpacity="0.6" />
-      </svg>
-    );
-  }
-  if (motif === 'quantum') {
-    return (
-      <svg viewBox="0 0 80 44" className="w-full h-full" aria-hidden="true">
-        <path d="M6 22 Q 23 6, 40 22 T 74 22" fill="none" stroke={color} strokeWidth="1.2" strokeOpacity="0.8" />
-        <path d="M6 22 Q 23 38, 40 22 T 74 22" fill="none" stroke={color} strokeWidth="0.9" strokeOpacity="0.45" />
-        <circle cx="40" cy="22" r="3" fill={color} fillOpacity="0.9" />
-        <circle cx="23" cy="14" r="1.6" fill={color} fillOpacity="0.75" />
-        <circle cx="57" cy="30" r="1.6" fill={color} fillOpacity="0.75" />
-      </svg>
-    );
-  }
-  if (motif === 'circuit') {
-    return (
-      <svg viewBox="0 0 80 44" className="w-full h-full" aria-hidden="true">
-        <polygon points="40,5 56,14 56,30 40,39 24,30 24,14" fill="none" stroke={color} strokeWidth="1" strokeOpacity="0.75" />
-        <polygon points="40,12 49,17 49,27 40,32 31,27 31,17" fill="none" stroke={color} strokeWidth="0.8" strokeOpacity="0.45" />
-        <line x1="10" y1="22" x2="24" y2="22" stroke={color} strokeWidth="0.9" strokeOpacity="0.6" />
-        <line x1="56" y1="22" x2="70" y2="22" stroke={color} strokeWidth="0.9" strokeOpacity="0.6" />
-        <circle cx="40" cy="22" r="2.6" fill={color} fillOpacity="0.9" />
-        <circle cx="10" cy="22" r="1.6" fill={color} fillOpacity="0.75" />
-        <circle cx="70" cy="22" r="1.6" fill={color} fillOpacity="0.75" />
-      </svg>
-    );
-  }
-  if (motif === 'botanical') {
-    return (
-      <svg viewBox="0 0 80 44" className="w-full h-full" aria-hidden="true">
-        <path d="M40 38 L40 8" stroke={color} strokeWidth="1" strokeOpacity="0.75" />
-        <path d="M40 28 C28 26, 24 16, 36 14 C38 18, 39 23, 40 28 Z" fill={color} fillOpacity="0.28" stroke={color} strokeWidth="0.9" />
-        <path d="M40 24 C52 22, 56 12, 44 10 C42 14, 41 19, 40 24 Z" fill={color} fillOpacity="0.28" stroke={color} strokeWidth="0.9" />
-        <circle cx="40" cy="7" r="2" fill={color} fillOpacity="0.85" />
-      </svg>
-    );
-  }
-  if (motif === 'compass') {
-    return (
-      <svg viewBox="0 0 80 44" className="w-full h-full" aria-hidden="true">
-        <circle cx="40" cy="22" r="15" fill="none" stroke={color} strokeWidth="0.9" strokeOpacity="0.6" />
-        <polygon points="40,5 43.5,19 57,22 43.5,25 40,39 36.5,25 23,22 36.5,19" fill={color} fillOpacity="0.3" stroke={color} strokeWidth="0.9" />
-        <circle cx="40" cy="22" r="2" fill={color} />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 80 44" className="w-full h-full" aria-hidden="true">
-      <path d="M22 38 L22 18 A18 14 0 0 1 58 18 L58 38" fill="none" stroke={color} strokeWidth="1" strokeOpacity="0.7" />
-      <path d="M28 38 L28 20 A12 9 0 0 1 52 20 L52 38" fill="none" stroke={color} strokeWidth="0.75" strokeOpacity="0.4" />
-      <circle cx="40" cy="21" r="3" fill={color} fillOpacity="0.85" />
-      <line x1="16" y1="38" x2="64" y2="38" stroke={color} strokeWidth="1" strokeOpacity="0.6" />
-    </svg>
-  );
-};
-
-const IllustratedBookJacket: React.FC<{
+const CleanTypographicCover: React.FC<{
   book: DiscoveredBook;
   size: 'card' | 'modal';
 }> = React.memo(({ book, size }) => {
-  const theme = useMemo(() => pickJacketTheme(book), [book]);
+  const tone = useMemo(() => pickCleanCoverTone(book), [book]);
   const isModal = size === 'modal';
 
   return (
     <div
-      className="relative w-full h-full flex flex-col justify-between overflow-hidden select-none text-left"
-      style={{ background: theme.bg }}
+      className={`w-full h-full flex flex-col justify-center overflow-hidden select-none text-left ${
+        isModal ? 'px-5 py-6 gap-2.5' : 'px-3 py-3.5 gap-1.5'
+      }`}
+      style={{ backgroundColor: tone.bg }}
     >
-      {/* Realistic Left Hardcover Spine Shadow & Crease */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 w-2.5"
-        style={{
-          background:
-            'linear-gradient(90deg, rgba(0,0,0,0.42) 0%, rgba(255,255,255,0.16) 55%, rgba(0,0,0,0.22) 85%, transparent 100%)',
-        }}
-      />
-      {/* Subtle Foil Inner Frame */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-[5px] left-[9px] rounded-[2px]"
-        style={{ border: `1px solid ${theme.border}` }}
-      />
-
-      {/* Clean Top Year Accent (watermark-free) */}
-      <div
-        className={`relative z-10 flex items-center justify-end ${
-          isModal ? 'pl-4 pr-3 pt-3 min-h-[20px]' : 'pl-3 pr-2 pt-2 min-h-[14px]'
+      <p
+        className={`font-display font-semibold leading-[1.22] ${
+          isModal ? 'text-sm line-clamp-5' : 'text-[10.5px] line-clamp-4'
         }`}
+        style={{ color: tone.titleColor }}
       >
-        {book.year && (
-          <span
-            className={`font-mono-num shrink-0 opacity-80 ${
-              isModal ? 'text-[8px]' : 'text-[6.5px]'
-            }`}
-            style={{ color: theme.accent }}
-          >
-            {book.year}
-          </span>
-        )}
-      </div>
-
-      {/* Thematic Vector Emblem Band */}
-      <div
-        className={`relative z-10 flex items-center justify-center ${
-          isModal ? 'h-16 px-4 my-1' : 'h-9 px-2.5'
-        }`}
+        {book.title}
+      </p>
+      <p
+        className={`truncate ${isModal ? 'text-[11px]' : 'text-[8.5px]'}`}
+        style={{ color: tone.authorColor }}
       >
-        <JacketEmblemSvg motif={theme.motif} color={theme.accent} />
-      </div>
-
-      {/* Editorial Title & Author Footer */}
-      <div
-        className={`relative z-10 ${
-          isModal ? 'pl-4 pr-3 pb-3.5 space-y-1.5' : 'pl-3 pr-2 pb-2 space-y-1'
-        }`}
-      >
-        <div
-          aria-hidden="true"
-          className="h-px w-6 opacity-70"
-          style={{ backgroundColor: theme.accent }}
-        />
-        <p
-          className={`font-display font-semibold leading-[1.18] text-[#FAF8F4] ${
-            isModal ? 'text-xs line-clamp-4' : 'text-[10px] line-clamp-3'
-          }`}
-        >
-          {book.title}
-        </p>
-        <p
-          className={`truncate opacity-80 ${
-            isModal ? 'text-[10px]' : 'text-[8px]'
-          }`}
-          style={{ color: theme.accent }}
-        >
-          {book.author}
-        </p>
-      </div>
+        {book.author}
+      </p>
     </div>
   );
 });
@@ -451,34 +250,43 @@ const BookCoverFrame: React.FC<{
 }> = React.memo(({ book, size = 'card' }) => {
   const coverCandidates = useMemo(() => {
     const urls: string[] = [];
-    const isBlockedGutenbergUrl =
+    const isDirectOpenLibraryCover =
+      typeof book.coverUrl === 'string' &&
+      /^https?:\/\/covers\.openlibrary\.org\//i.test(book.coverUrl);
+    const isGutenbergUrl =
       typeof book.coverUrl === 'string' &&
       /^https?:\/\/(?:www\.)?gutenberg\.org\//i.test(book.coverUrl);
     const isArchiveScanThumb =
       typeof book.coverUrl === 'string' &&
       /^https?:\/\/archive\.org\/services\/img\//i.test(book.coverUrl);
 
-    // 1. Fresh original publisher cover URL directly (e.g. covers.openlibrary.org)
-    if (book.coverUrl && !isBlockedGutenbergUrl && !isArchiveScanThumb) {
+    // 1. Direct pristine Open Library publisher cover URL
+    if (book.coverUrl && isDirectOpenLibraryCover) {
       urls.push(book.coverUrl);
     }
 
-    // 2. Server-side fresh original Open Library cover resolver (watermark-free)
-    if (book.title && book.title.trim().length >= 2) {
-      const params = new URLSearchParams({ title: book.title.slice(0, 140) });
+    // 2. Server-side pristine publisher cover resolver (Open Library -> Google Books without overlays)
+    if ((book.title && book.title.trim().length >= 2) || book.isbn) {
+      const params = new URLSearchParams();
+      if (book.title) params.set('title', book.title.slice(0, 140));
       if (book.author && !/^(unknown|various|arxiv)/i.test(book.author)) {
         params.set('author', book.author.slice(0, 80));
+      }
+      if (book.isbn) {
+        params.set('isbn', book.isbn.slice(0, 20));
       }
       urls.push(`/api/books/resolve-cover?${params.toString()}`);
     }
 
-    // 3. Direct Gutenberg URL as last backup
-    if (book.coverUrl && isBlockedGutenbergUrl && !urls.includes(book.coverUrl)) {
-      urls.push(book.coverUrl);
+    // 3. Direct non-scan publisher cover fallback via clean proxy
+    if (book.coverUrl && !isDirectOpenLibraryCover && !isArchiveScanThumb && !isGutenbergUrl) {
+      urls.push(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
+    } else if (book.coverUrl && isGutenbergUrl) {
+      urls.push(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
     }
 
     return urls;
-  }, [book.coverUrl, book.title, book.author]);
+  }, [book.coverUrl, book.title, book.author, book.isbn]);
 
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [imageLoaded, setImageLoaded] = useState(false);
@@ -497,12 +305,12 @@ const BookCoverFrame: React.FC<{
 
   return (
     <div
-      className={`${dimClass} relative overflow-hidden rounded-[4px] border border-stone-300/80 dark:border-stone-700/90 shadow-sm`}
+      className={`${dimClass} relative overflow-hidden rounded-[4px] bg-stone-100 dark:bg-stone-900`}
     >
-      {/* Always-ready Illustrated Publisher Book Jacket underneath (zero blank/broken boxes) */}
-      <IllustratedBookJacket book={book} size={size} />
+      {/* Clean solid typographic surface underneath while pristine cover loads or if unavailable */}
+      <CleanTypographicCover book={book} size={size} />
 
-      {/* Real photographed cover fades in cleanly once verified non-empty (>= 24x24px) */}
+      {/* Pristine publisher cover fades in cleanly once verified non-empty (>= 40x40px) */}
       {activeCoverUrl && (
         <img
           key={activeCoverUrl}
@@ -512,7 +320,7 @@ const BookCoverFrame: React.FC<{
           loading="lazy"
           onLoad={(e) => {
             const img = e.currentTarget;
-            if (img.naturalWidth < 24 || img.naturalHeight < 24) {
+            if (img.naturalWidth < 40 || img.naturalHeight < 40) {
               setImageLoaded(false);
               setCandidateIdx((prev) => prev + 1);
             } else {

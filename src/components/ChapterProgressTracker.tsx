@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { BookOpen, CheckCircle2, Clock, Gauge, RotateCcw } from 'lucide-react';
+import { BookOpen, Calendar, CheckCircle2, Clock, Gauge, RotateCcw, User } from 'lucide-react';
 import {
   applyScrollProgressToChapterEstimate,
   formatReadingDuration,
@@ -11,6 +11,8 @@ interface ChapterProgressTrackerProps {
   estimate: ChapterReadingEstimate;
   readingSpeed: ReadingSpeedSnapshot;
   currentPageScrollProgress: number;
+  bookAuthor?: string;
+  bookPublicationDate?: string;
   onSelectPage: (pageNumber: number) => void;
   onResetReadingSpeed?: () => void;
 }
@@ -19,6 +21,8 @@ const ChapterProgressTrackerInner: React.FC<ChapterProgressTrackerProps> = ({
   estimate,
   readingSpeed,
   currentPageScrollProgress,
+  bookAuthor,
+  bookPublicationDate,
   onSelectPage,
   onResetReadingSpeed,
 }) => {
@@ -161,6 +165,33 @@ const ChapterProgressTrackerInner: React.FC<ChapterProgressTrackerProps> = ({
               </span>
               <span className="sm:hidden">p</span>
             </span>
+
+            {(bookAuthor || bookPublicationDate) && (
+              <div className="hidden md:flex items-center gap-1.5 min-w-0 text-[11px] text-stone-500 sepia:text-[#6B5A48] dark:text-stone-400">
+                <span className="text-stone-300 dark:text-stone-700 select-none">·</span>
+                {bookAuthor && (
+                  <span
+                    className="inline-flex items-center gap-1 min-w-0 max-w-[180px]"
+                    title={`Author: ${bookAuthor}`}
+                  >
+                    <User className="w-3 h-3 text-stone-400 dark:text-stone-500 shrink-0" />
+                    <span className="truncate">{bookAuthor}</span>
+                  </span>
+                )}
+                {bookAuthor && bookPublicationDate && (
+                  <span className="text-stone-300 dark:text-stone-700 select-none">·</span>
+                )}
+                {bookPublicationDate && (
+                  <span
+                    className="inline-flex items-center gap-1 font-mono-num whitespace-nowrap shrink-0"
+                    title={`Published: ${bookPublicationDate}`}
+                  >
+                    <Calendar className="w-3 h-3 text-stone-400 dark:text-stone-500 shrink-0" />
+                    <span>{bookPublicationDate}</span>
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right: % Read, Estimated Remaining Time, and Average Reading Speed */}

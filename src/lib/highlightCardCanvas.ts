@@ -524,13 +524,6 @@ export async function renderHighlightCardCanvas(
     ctx.drawImage(coverImg, padX, footerContentY, thumbW, thumbH);
     ctx.restore();
 
-    ctx.save();
-    drawRoundedRectPath(ctx, padX, footerContentY, thumbW, thumbH, 4);
-    ctx.strokeStyle = theme.frame;
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-    ctx.restore();
-
     metaLeftX = padX + thumbW + (isWide ? 20 : 26);
   }
 

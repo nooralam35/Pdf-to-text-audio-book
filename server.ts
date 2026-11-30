@@ -3290,31 +3290,315 @@ Follow these strict fidelity rules:
     }
   });
 
-  // GET /api/books/proxy-cover — SSRF-protected image proxy so pdf-lib can embed remote book covers onto Page 1
+  // Dedicated allowlist for pristine publisher book covers (never broadens PDF/text proxy hosts)
+  const ALLOWED_COVER_HOST_PATTERNS = [
+    /^covers\.openlibrary\.org$/i,
+    /^books\.google\.com$/i,
+    /^books\.googleusercontent\.com$/i,
+    /^lh3\.googleusercontent\.com$/i,
+    /^gutenberg\.org$/i,
+    /^[a-z0-9-]+\.gutenberg\.org$/i,
+    /^archive\.org$/i,
+    /^[a-z0-9-]+\.archive\.org$/i,
+    /^[a-z0-9-]+\.[a-z0-9-]+\.archive\.org$/i,
+  ];
+
+  const parseAllowedCoverUrl = (rawUrl: string): URL | null => {
+    if (!rawUrl || typeof rawUrl !== 'string' || rawUrl.length > 2048) return null;
+    try {
+      const parsed = new URL(rawUrl.trim());
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+      if (parsed.username || parsed.password) return null;
+      if (isPrivateOrNumericHost(parsed.hostname)) return null;
+      const allowed = ALLOWED_COVER_HOST_PATTERNS.some((re) => re.test(parsed.hostname));
+      return allowed ? parsed : null;
+    } catch {
+      return null;
+    }
+  };
+
+  // Strip artificial graphic overlays (e.g. Google Books page-curl effect) before fetching
+  const sanitizeCoverUrl = (parsed: URL): string => {
+    const clean = new URL(parsed.toString());
+    if (/^books\.google\.com$/i.test(clean.hostname) || /^books\.googleusercontent\.com$/i.test(clean.hostname)) {
+      clean.protocol = 'https:';
+      clean.searchParams.delete('edge');
+      const z = clean.searchParams.get('zoom');
+      if (z === '5' || z === '1') {
+        clean.searchParams.set('zoom', '2');
+      }
+    }
+    return clean.toString();
+  };
+
+  const safeFetchCoverImage = async (
+    rawUrl: string,
+    opts: { timeoutMs?: number; minBytes?: number; maxRedirects?: number } = {}
+  ): Promise<{ buffer: Buffer; contentType: string } | null> => {
+    const { timeoutMs = 8000, minBytes = 2000, maxRedirects = 4 } = opts;
+    let currentUrl = rawUrl;
+
+    for (let hop = 0; hop <= maxRedirects; hop++) {
+      const validated = parseAllowedCoverUrl(currentUrl);
+      if (!validated) return null;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      let res: Response;
+      try {
+        res = await fetch(sanitizeCoverUrl(validated), {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            Accept: 'image/jpeg,image/png,image/webp,*/*',
+            'User-Agent': 'BhashaBook/1.0 (+https://openlibrary.org)',
+          },
+        });
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        if (!location) return null;
+        try {
+          currentUrl = new URL(location, validated).toString();
+        } catch {
+          return null;
+        }
+        continue;
+      }
+
+      if (!res.ok) return null;
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      // Reject non-image responses and SVG payloads (no vector overlays or active content)
+      if (!ct.startsWith('image/') || ct.includes('svg')) return null;
+
+      const declaredLen = Number(res.headers.get('content-length') || '0');
+      if (Number.isFinite(declaredLen) && declaredLen > 5 * 1024 * 1024) {
+        return null;
+      }
+
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength < minBytes || buf.byteLength > 5 * 1024 * 1024) {
+        return null;
+      }
+      return { buffer: buf, contentType: ct.split(';')[0].trim() || 'image/jpeg' };
+    }
+    return null;
+  };
+
+  // Bounded in-memory LRU cache for resolved pristine book covers
+  interface ResolvedCoverCacheEntry {
+    buffer: Buffer | null;
+    contentType: string;
+    expiresAt: number;
+  }
+  const resolvedCoverCache = new Map<string, ResolvedCoverCacheEntry>();
+  const RESOLVED_COVER_CACHE_MAX = 240;
+
+  const setResolvedCoverCache = (key: string, entry: ResolvedCoverCacheEntry) => {
+    if (resolvedCoverCache.has(key)) {
+      resolvedCoverCache.delete(key);
+    } else if (resolvedCoverCache.size >= RESOLVED_COVER_CACHE_MAX) {
+      const oldestKey = resolvedCoverCache.keys().next().value;
+      if (oldestKey) resolvedCoverCache.delete(oldestKey);
+    }
+    resolvedCoverCache.set(key, entry);
+  };
+
+  // GET /api/books/proxy-cover — Allowlist-protected image proxy so pdf-lib & UI can display pristine remote covers
   app.get('/api/books/proxy-cover', async (req, res) => {
     try {
       const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-      if (!parseAllowedBookUrl(rawUrl)) {
+      if (!parseAllowedCoverUrl(rawUrl)) {
         return res.status(400).json({ error: 'Invalid cover URL.' });
       }
-      const { response } = await safeFetchAllowlisted(rawUrl, {
-        timeoutMs: 12000,
-        accept: 'image/jpeg,image/png,image/webp,*/*',
-      });
-      if (!response.ok) {
+      const fetched = await safeFetchCoverImage(rawUrl, { timeoutMs: 10000, minBytes: 1200 });
+      if (!fetched) {
         return res.status(404).end();
       }
-      const ct = response.headers.get('content-type') || 'image/jpeg';
-      if (!ct.toLowerCase().startsWith('image/')) {
-        return res.status(415).end();
-      }
-      const buf = Buffer.from(await response.arrayBuffer());
-      if (buf.byteLength > 5 * 1024 * 1024) {
-        return res.status(413).end();
-      }
-      res.setHeader('Content-Type', ct);
+      res.setHeader('Content-Type', fetched.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'public, max-age=86400');
-      return res.send(buf);
+      return res.send(fetched.buffer);
+    } catch {
+      return res.status(404).end();
+    }
+  });
+
+  const fetchCoverMetadataJson = async (url: string, timeoutMs = 4500): Promise<unknown | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'BhashaBook/1.0 (+https://openlibrary.org)',
+        },
+      });
+      if (!r.ok) return null;
+      return await r.json();
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  // GET /api/books/resolve-cover — Fetches pristine, watermark-free publisher covers (Open Library -> Google Books)
+  app.get('/api/books/resolve-cover', async (req, res) => {
+    try {
+      const rawTitle = typeof req.query.title === 'string' ? req.query.title : '';
+      const rawAuthor = typeof req.query.author === 'string' ? req.query.author : '';
+      const rawIsbn = typeof req.query.isbn === 'string' ? req.query.isbn : '';
+
+      const cleanTitle = rawTitle
+        .replace(/[\u0000-\u001F\u007F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 160);
+      const cleanAuthor = rawAuthor
+        .replace(/[\u0000-\u001F\u007F]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 90);
+      const cleanIsbn = rawIsbn.replace(/[^0-9Xx]/g, '').slice(0, 13);
+
+      if (cleanTitle.length < 2 && cleanIsbn.length < 10) {
+        return res.status(400).json({ error: 'Book title or ISBN is required.' });
+      }
+
+      const cacheKey = `${cleanIsbn}|${cleanTitle.toLowerCase()}|${cleanAuthor.toLowerCase()}`;
+      const cached = resolvedCoverCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        if (!cached.buffer) {
+          return res.status(404).end();
+        }
+        res.setHeader('Content-Type', cached.contentType);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(cached.buffer);
+      }
+
+      let found: { buffer: Buffer; contentType: string } | null = null;
+
+      // 1. Direct Open Library ISBN cover (pristine publisher jacket)
+      if (!found && (cleanIsbn.length === 10 || cleanIsbn.length === 13)) {
+        found = await safeFetchCoverImage(
+          `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(cleanIsbn)}-L.jpg?default=false`,
+          { timeoutMs: 5500, minBytes: 2500 }
+        );
+      }
+
+      // 2. Open Library Search API -> pristine high-resolution cover_i
+      if (!found && cleanTitle.length >= 2) {
+        try {
+          const olParams = new URLSearchParams({
+            title: cleanTitle,
+            limit: '5',
+            fields: 'cover_i,isbn',
+          });
+          if (cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
+            olParams.set('author', cleanAuthor);
+          }
+          const olData = (await fetchCoverMetadataJson(
+            `https://openlibrary.org/search.json?${olParams.toString()}`,
+            4500
+          )) as { docs?: Array<{ cover_i?: number; isbn?: string[] }> } | null;
+
+          const coverIds: number[] = [];
+          for (const doc of olData?.docs ?? []) {
+            if (typeof doc.cover_i === 'number' && doc.cover_i > 0 && !coverIds.includes(doc.cover_i)) {
+              coverIds.push(doc.cover_i);
+            }
+            if (coverIds.length >= 3) break;
+          }
+
+          for (const coverId of coverIds) {
+            found = await safeFetchCoverImage(
+              `https://covers.openlibrary.org/b/id/${coverId}-L.jpg?default=false`,
+              { timeoutMs: 5000, minBytes: 2500 }
+            );
+            if (found) break;
+          }
+        } catch {
+          // Fall through to Google Books publisher covers
+        }
+      }
+
+      // 3. Google Books Volumes API -> pristine publisher artwork (with edge=curl stripped)
+      if (!found && cleanTitle.length >= 2) {
+        try {
+          const primaryTitle = cleanTitle.split(/[:;(]/)[0].trim() || cleanTitle;
+          const qParts = [`intitle:${primaryTitle.slice(0, 80)}`];
+          if (cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
+            const firstAuthor = cleanAuthor.split(',')[0].trim();
+            if (firstAuthor) qParts.push(`inauthor:${firstAuthor.slice(0, 45)}`);
+          }
+          const gbParams = new URLSearchParams({
+            q: qParts.join(' '),
+            maxResults: '4',
+            printType: 'books',
+          });
+          const gbData = (await fetchCoverMetadataJson(
+            `https://www.googleapis.com/books/v1/volumes?${gbParams.toString()}`,
+            4500
+          )) as {
+            items?: Array<{
+              volumeInfo?: {
+                imageLinks?: {
+                  extraLarge?: string;
+                  large?: string;
+                  medium?: string;
+                  thumbnail?: string;
+                  smallThumbnail?: string;
+                };
+              };
+            }>;
+          } | null;
+
+          for (const item of gbData?.items ?? []) {
+            const links = item?.volumeInfo?.imageLinks;
+            const rawImg =
+              links?.extraLarge ||
+              links?.large ||
+              links?.medium ||
+              links?.thumbnail ||
+              links?.smallThumbnail;
+            if (!rawImg) continue;
+            found = await safeFetchCoverImage(rawImg, { timeoutMs: 5500, minBytes: 2500 });
+            if (found) break;
+          }
+        } catch {
+          // No pristine remote cover available
+        }
+      }
+
+      if (!found) {
+        setResolvedCoverCache(cacheKey, {
+          buffer: null,
+          contentType: 'image/jpeg',
+          expiresAt: Date.now() + 30 * 60 * 1000,
+        });
+        return res.status(404).end();
+      }
+
+      setResolvedCoverCache(cacheKey, {
+        buffer: found.buffer,
+        contentType: found.contentType,
+        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+      });
+
+      res.setHeader('Content-Type', found.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(found.buffer);
     } catch {
       return res.status(404).end();
     }
@@ -3818,7 +4102,8 @@ self.addEventListener('fetch', (event) => {
     url.pathname.startsWith('/node_modules/') ||
     (url.pathname.startsWith('/api/') &&
       url.pathname !== '/api/books/proxy-pdf' &&
-      url.pathname !== '/api/books/proxy-cover')
+      url.pathname !== '/api/books/proxy-cover' &&
+      url.pathname !== '/api/books/resolve-cover')
   ) {
     return;
   }
@@ -3841,7 +4126,8 @@ self.addEventListener('fetch', (event) => {
   if (
     /^\\/assets\\/aistudio\\/.*\\.pdf$/i.test(url.pathname) ||
     url.pathname === '/api/books/proxy-pdf' ||
-    url.pathname === '/api/books/proxy-cover'
+    url.pathname === '/api/books/proxy-cover' ||
+    url.pathname === '/api/books/resolve-cover'
   ) {
     event.respondWith(
       caches.open(LIBRARY_CACHE).then(async (cache) => {

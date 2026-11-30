@@ -148,27 +148,38 @@ async function buildPdfFromPlainText(
   const pageW = 432; // Classic 6 x 9 in book trim
   const pageH = 648;
 
-  // Page 1: High-resolution cover art (fetched via safe proxy or smart cover resolver) OR archival typographic cover
+  // Page 1: Pristine publisher cover art (no borders, lines, watermarks, or overlays) OR clean typographic cover
   const coverPage = pdfDoc.addPage([pageW, pageH]);
   let embeddedCover = false;
   const coverEndpoints: string[] = [];
+  const isDirectOpenLibraryCover =
+    typeof book.coverUrl === 'string' &&
+    /^https?:\/\/covers\.openlibrary\.org\//i.test(book.coverUrl);
   const isGutenbergCover =
     typeof book.coverUrl === 'string' &&
     /^https?:\/\/(?:www\.)?gutenberg\.org\//i.test(book.coverUrl);
   const isArchiveScanThumb =
     typeof book.coverUrl === 'string' &&
     /^https?:\/\/archive\.org\/services\/img\//i.test(book.coverUrl);
-  if (book.coverUrl && !isGutenbergCover && !isArchiveScanThumb) {
+  if (book.coverUrl && isDirectOpenLibraryCover) {
     coverEndpoints.push(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
   }
-  if (book.title.trim().length >= 2) {
-    const resolveParams = new URLSearchParams({ title: book.title.slice(0, 140) });
+  if (book.title.trim().length >= 2 || book.isbn) {
+    const resolveParams = new URLSearchParams();
+    if (book.title.trim().length >= 2) {
+      resolveParams.set('title', book.title.slice(0, 140));
+    }
     if (book.author && !/^(unknown|various|arxiv)/i.test(book.author)) {
       resolveParams.set('author', book.author.slice(0, 80));
     }
+    if (book.isbn) {
+      resolveParams.set('isbn', book.isbn.slice(0, 20));
+    }
     coverEndpoints.push(`/api/books/resolve-cover?${resolveParams.toString()}`);
   }
-  if (book.coverUrl && isGutenbergCover) {
+  if (book.coverUrl && !isDirectOpenLibraryCover && !isArchiveScanThumb && !isGutenbergCover) {
+    coverEndpoints.push(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
+  } else if (book.coverUrl && isGutenbergCover) {
     coverEndpoints.push(`/api/books/proxy-cover?url=${encodeURIComponent(book.coverUrl)}`);
   }
 
@@ -178,10 +189,11 @@ async function buildPdfFromPlainText(
       const imgRes = await fetch(endpoint);
       if (imgRes.ok) {
         const ct = (imgRes.headers.get('content-type') || '').toLowerCase();
+        if (!ct.startsWith('image/') || ct.includes('svg')) continue;
         const bytes = new Uint8Array(await imgRes.arrayBuffer());
-        if (bytes.byteLength < 1000) continue;
+        if (bytes.byteLength < 1500) continue;
         const img = ct.includes('png') ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
-        const scale = Math.min((pageW - 48) / img.width, (pageH - 72) / img.height);
+        const scale = Math.min(pageW / img.width, pageH / img.height);
         const drawW = img.width * scale;
         const drawH = img.height * scale;
         coverPage.drawRectangle({ x: 0, y: 0, width: pageW, height: pageH, color: rgb(0.97, 0.96, 0.94) });
@@ -194,20 +206,12 @@ async function buildPdfFromPlainText(
         embeddedCover = true;
       }
     } catch {
-      // Try next cover candidate or fall back to typographic cover below
+      // Try next cover candidate or fall back to clean typographic cover below
     }
   }
 
   if (!embeddedCover) {
     coverPage.drawRectangle({ x: 0, y: 0, width: pageW, height: pageH, color: rgb(0.97, 0.95, 0.91) });
-    coverPage.drawRectangle({
-      x: 28,
-      y: 28,
-      width: pageW - 56,
-      height: pageH - 56,
-      borderColor: rgb(0.6, 0.25, 0.08),
-      borderWidth: 1.5,
-    });
 
     const safeTitle = toWinAnsiSafe(book.title);
     const words = safeTitle.split(/\s+/);

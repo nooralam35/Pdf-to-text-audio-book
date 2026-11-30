@@ -164,6 +164,9 @@ export interface BookProgressPatch {
   lastTargetLang?: LanguageCode;
   isBookmarked?: boolean;
   bookmarkedAt?: number;
+  author?: string;
+  publicationDate?: string;
+  publicationYear?: number;
 }
 
 const bookWriteQueues = new Map<string, Promise<unknown>>();

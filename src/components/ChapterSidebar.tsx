@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Bookmark,
   BookMarked,
+  Calendar,
   Check,
   Clock,
   FileText,
@@ -11,6 +12,7 @@ import {
   Pause,
   Play,
   Search,
+  User,
   Volume2,
   X,
 } from 'lucide-react';
@@ -26,6 +28,8 @@ import type { ChapterItem } from '../types';
 
 interface ChapterSidebarProps {
   bookTitle: string;
+  bookAuthor?: string;
+  bookPublicationDate?: string;
   numPages: number;
   chapters: ChapterItem[];
   currentPage: number;
@@ -48,6 +52,8 @@ interface ChapterSidebarProps {
 
 const ChapterSidebarInner: React.FC<ChapterSidebarProps> = ({
   bookTitle,
+  bookAuthor,
+  bookPublicationDate,
   numPages,
   chapters,
   currentPage,
@@ -107,6 +113,31 @@ const ChapterSidebarInner: React.FC<ChapterSidebarProps> = ({
             >
               {bookTitle}
             </h2>
+            {(bookAuthor || bookPublicationDate) && (
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-stone-600 sepia:text-[#5B4B3A] dark:text-stone-400">
+                {bookAuthor && (
+                  <span
+                    className="inline-flex items-center gap-1 min-w-0 max-w-full"
+                    title={`Author: ${bookAuthor}`}
+                  >
+                    <User className="w-3 h-3 text-stone-400 dark:text-stone-500 shrink-0" />
+                    <span className="truncate">{bookAuthor}</span>
+                  </span>
+                )}
+                {bookAuthor && bookPublicationDate && (
+                  <span className="text-stone-300 dark:text-stone-600 select-none">·</span>
+                )}
+                {bookPublicationDate && (
+                  <span
+                    className="inline-flex items-center gap-1 font-mono-num whitespace-nowrap shrink-0"
+                    title={`Publication date: ${bookPublicationDate}`}
+                  >
+                    <Calendar className="w-3 h-3 text-stone-400 dark:text-stone-500 shrink-0" />
+                    <span>{bookPublicationDate}</span>
+                  </span>
+                )}
+              </div>
+            )}
             <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400 font-mono-num">
               {chapters.length} sections · {totalTranslated}/{numPages} translated
             </p>

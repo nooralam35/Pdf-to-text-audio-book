@@ -715,48 +715,388 @@ export function detectGarbledBlocks(blocks: TextBlock[]): boolean {
   return false;
 }
 
+export interface PdfBookMetadata {
+  title?: string;
+  author?: string;
+  publicationDate?: string;
+  publicationYear?: number;
+}
+
+const MONTH_NAMES_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+const MONTH_NAME_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+const GENERIC_AUTHOR_NOISE_RE =
+  /^(?:admin(?:istrator)?|user|owner|author|unknown|anonymous|none|n\/a|na|null|undefined|default|guest|root|pc|laptop|desktop|hp|dell|lenovo|asus|acer|apple|mac(?:book)?|windows|microsoft(?:\s+word|\s+office)?|adobe(?:\s+acrobat|\s+indesign)?|calibre|latex|pdf(?:lib|kit|creator)?|scanner|scan|home|work|office|test|demo|student|staff)$/i;
+
+const GENERIC_TITLE_NOISE_RE =
+  /^(?:untitled(?:\s+document)?|document\d*|microsoft\s+word\s*-?|presentation\d*|slide\s*\d*|scan\d*|img_?\d*|book\d*|ebook\d*|noname|default)$/i;
+
+function sanitizeMetadataString(val: unknown): string {
+  if (typeof val !== 'string') return '';
+  return val
+    .replace(/\u0000/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function cleanPdfTitle(raw: unknown): string | undefined {
+  let value = '';
+  if (Array.isArray(raw)) {
+    value = raw.map(sanitizeMetadataString).find(Boolean) ?? '';
+  } else {
+    value = sanitizeMetadataString(raw);
+  }
+  if (!value) return undefined;
+  // Strip common "Microsoft Word - MyBook.docx" prefixes and file extensions
+  value = value
+    .replace(/^microsoft\s+word\s*[-–:]\s*/i, '')
+    .replace(/\.(?:pdf|docx?|rtf|txt|epub)$/i, '')
+    .trim();
+  if (value.length < 2 || GENERIC_TITLE_NOISE_RE.test(value)) return undefined;
+  if (!/[\p{L}\p{N}]/u.test(value)) return undefined;
+  return value.slice(0, 180);
+}
+
+export function cleanPdfAuthor(raw: unknown): string | undefined {
+  const rawParts: string[] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      const s = sanitizeMetadataString(entry);
+      if (s) rawParts.push(s);
+    }
+  } else {
+    const s = sanitizeMetadataString(raw);
+    if (s) rawParts.push(s);
+  }
+  if (rawParts.length === 0) return undefined;
+
+  const cleanedNames: string[] = [];
+  const seen = new Set<string>();
+
+  for (const part of rawParts) {
+    // Split semicolon / pipe / newline-separated multi-author strings
+    const subParts = part.split(/\s*[;|]\s*/);
+    for (let item of subParts) {
+      item = item
+        .replace(/^(?:written\s+by|authored\s+by|edited\s+by|author\s*:|by)\s+/i, '')
+        .replace(/^["'“”‘’]+|["'“”‘’]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      if (!item || item.length < 2 || item.length > 90) continue;
+      if (GENERIC_AUTHOR_NOISE_RE.test(item)) continue;
+      // Reject URLs, file paths, bare emails, or pure numbers
+      if (/https?:\/\/|www\.|^[a-z]:\\|\/users\/|@.*\./i.test(item)) continue;
+      if (!/\p{L}/u.test(item)) continue;
+
+      const dedupeKey = item.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      cleanedNames.push(item);
+    }
+  }
+
+  if (cleanedNames.length === 0) return undefined;
+  const joined = cleanedNames.join(', ');
+  return joined.length <= 140 ? joined : `${cleanedNames.slice(0, 3).join(', ')} et al.`;
+}
+
+function formatParsedDate(year: number, month?: number, day?: number): {
+  formatted: string;
+  year: number;
+} | null {
+  const maxYear = new Date().getFullYear() + 2;
+  if (!Number.isInteger(year) || year < 1450 || year > maxYear) return null;
+
+  if (month !== undefined) {
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      return { formatted: String(year), year };
+    }
+    const monthLabel = MONTH_NAMES_SHORT[month - 1];
+    if (day !== undefined && Number.isInteger(day) && day >= 1 && day <= 31) {
+      return { formatted: `${monthLabel} ${day}, ${year}`, year };
+    }
+    return { formatted: `${monthLabel} ${year}`, year };
+  }
+
+  return { formatted: String(year), year };
+}
+
+/**
+ * Parses PDF Info Dictionary dates (D:YYYYMMDDHHmmSSOHH'mm'), ISO-8601 dates,
+ * and natural-language publication dates while preserving exact precision.
+ */
+export function parsePdfDate(raw: unknown): { formatted: string; year: number } | null {
+  let str = '';
+  if (Array.isArray(raw)) {
+    str = raw.map(sanitizeMetadataString).find(Boolean) ?? '';
+  } else if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
+    return formatParsedDate(raw.getUTCFullYear(), raw.getUTCMonth() + 1, raw.getUTCDate());
+  } else {
+    str = sanitizeMetadataString(raw);
+  }
+  if (!str) return null;
+
+  // 1. Standard PDF date string: D:YYYY[MM[DD[HH[mm[SS[...]]]]]] (also handles missing D: prefix)
+  const pdfDateMatch = str.match(
+    /^(?:D:)?(\d{4})(?:(\d{2})(?:(\d{2}))?)?(?:\d{2,6})?(?:Z|[+-]\d{2}'?\d{0,2}'?)?$/i
+  );
+  if (pdfDateMatch) {
+    const year = parseInt(pdfDateMatch[1], 10);
+    const month = pdfDateMatch[2] ? parseInt(pdfDateMatch[2], 10) : undefined;
+    const day = pdfDateMatch[3] ? parseInt(pdfDateMatch[3], 10) : undefined;
+    return formatParsedDate(year, month, day);
+  }
+
+  // 2. ISO-8601 date: YYYY-MM-DD[T...] or YYYY-MM or YYYY/MM/DD
+  const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?(?:[T\s].*)?$/);
+  if (isoMatch) {
+    const year = parseInt(isoMatch[1], 10);
+    const month = parseInt(isoMatch[2], 10);
+    const day = isoMatch[3] ? parseInt(isoMatch[3], 10) : undefined;
+    return formatParsedDate(year, month, day);
+  }
+
+  // 3. Human-readable: "May 14, 2021" or "May 2021"
+  const monthFirstMatch = str.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(?:(\d{1,2})(?:st|nd|rd|th)?,?\s+)?(\d{4})\b/i
+  );
+  if (monthFirstMatch) {
+    const month = MONTH_NAME_MAP[monthFirstMatch[1].toLowerCase()];
+    const day = monthFirstMatch[2] ? parseInt(monthFirstMatch[2], 10) : undefined;
+    const year = parseInt(monthFirstMatch[3], 10);
+    return formatParsedDate(year, month, day);
+  }
+
+  // 4. Human-readable day-first: "14 May 2021"
+  const dayFirstMatch = str.match(
+    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(\d{4})\b/i
+  );
+  if (dayFirstMatch) {
+    const day = parseInt(dayFirstMatch[1], 10);
+    const month = MONTH_NAME_MAP[dayFirstMatch[2].toLowerCase()];
+    const year = parseInt(dayFirstMatch[3], 10);
+    return formatParsedDate(year, month, day);
+  }
+
+  // 5. Bare 4-digit year
+  const yearOnlyMatch = str.match(/\b((?:1[5-9]|20)\d{2})\b/);
+  if (yearOnlyMatch) {
+    return formatParsedDate(parseInt(yearOnlyMatch[1], 10));
+  }
+
+  return null;
+}
+
+function getXmpValue(xmpMeta: unknown, keys: string[]): unknown {
+  if (!xmpMeta || typeof xmpMeta !== 'object') return undefined;
+  const metaObj = xmpMeta as {
+    get?: (name: string) => unknown;
+    getAll?: () => Record<string, unknown>;
+  };
+
+  if (typeof metaObj.get === 'function') {
+    for (const key of keys) {
+      const val = metaObj.get(key);
+      if (val !== undefined && val !== null && val !== '') {
+        return val;
+      }
+    }
+  }
+
+  if (typeof metaObj.getAll === 'function') {
+    const all = metaObj.getAll();
+    if (all && typeof all === 'object') {
+      for (const key of keys) {
+        const lower = key.toLowerCase();
+        if (all[lower] !== undefined && all[lower] !== null && all[lower] !== '') {
+          return all[lower];
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Extracts clean Title, Author(s), and Publication Date from PDF Info Dictionary,
+ * XMP metadata streams, and (when missing) front-matter pages 1–3.
+ */
+export async function extractPdfMetadata(pdf: PDFDocumentProxy): Promise<PdfBookMetadata> {
+  let detectedTitle: string | undefined;
+  let detectedAuthor: string | undefined;
+  let parsedDate: { formatted: string; year: number } | null = null;
+
+  // Step 1: Read native PDF Info Dictionary + XMP metadata
+  try {
+    const meta = await pdf.getMetadata();
+    const info = meta.info as Record<string, unknown> | undefined;
+    const custom =
+      info && typeof info.Custom === 'object' && info.Custom !== null
+        ? (info.Custom as Record<string, unknown>)
+        : undefined;
+    const xmp = meta.metadata;
+
+    detectedTitle =
+      cleanPdfTitle(getXmpValue(xmp, ['dc:title', 'pdf:title'])) ||
+      cleanPdfTitle(info?.Title);
+
+    detectedAuthor =
+      cleanPdfAuthor(getXmpValue(xmp, ['dc:creator', 'pdf:author', 'xmp:author', 'prism:author'])) ||
+      cleanPdfAuthor(info?.Author) ||
+      cleanPdfAuthor(custom?.Author ?? custom?.Authors);
+
+    // Publication date priority: explicit publication/dc:date -> custom pub date -> CreationDate -> ModDate
+    const dateCandidates: unknown[] = [
+      getXmpValue(xmp, ['prism:publicationdate', 'prism:coverdate', 'dc:date']),
+      custom?.PublicationDate,
+      custom?.PublishedDate,
+      custom?.Published,
+      custom?.Date,
+      custom?.Year,
+      info?.CreationDate,
+      getXmpValue(xmp, ['xmp:createdate', 'pdf:creationdate']),
+      info?.ModDate,
+      getXmpValue(xmp, ['xmp:modifydate', 'xmp:metadatadate']),
+    ];
+    for (const candidate of dateCandidates) {
+      const parsed = parsePdfDate(candidate);
+      if (parsed) {
+        parsedDate = parsed;
+        break;
+      }
+    }
+  } catch {
+    // ignore metadata errors
+  }
+
+  // Step 2: Front-matter fallback on Pages 1–3 only for fields still missing
+  if (!detectedTitle || !detectedAuthor || !parsedDate) {
+    const scanPages = Math.min(pdf.numPages, 3);
+    for (let p = 1; p <= scanPages; p++) {
+      try {
+        const page = await pdf.getPage(p);
+        const textContent = await page.getTextContent();
+        const lines = textContent.items
+          .map((it) => ('str' in it ? it.str.trim() : ''))
+          .filter(Boolean);
+        const joinedText = lines.join('\n');
+
+        if (p === 1 && !detectedTitle && lines.length > 0) {
+          const candidateTitle = lines.slice(0, 3).join(' ').replace(/:$/, '').trim();
+          detectedTitle = cleanPdfTitle(candidateTitle);
+        }
+
+        if (p <= 2 && !detectedAuthor) {
+          // Look for explicit "By <Author>" or "Author: <Author>" lines
+          for (const line of lines) {
+            const explicitMatch = line.match(
+              /^(?:written\s+by|authored\s+by|author\s*:|by)\s+([\p{L}][\p{L}\s.'’-]{2,60})$/iu
+            );
+            if (explicitMatch) {
+              const cleaned = cleanPdfAuthor(explicitMatch[1]);
+              if (cleaned) {
+                detectedAuthor = cleaned;
+                break;
+              }
+            }
+          }
+          // Fallback on Page 1: short clean person-name-like line at bottom of cover
+          if (p === 1 && !detectedAuthor && lines.length >= 3) {
+            const last = lines[lines.length - 1];
+            if (
+              last.length >= 4 &&
+              last.length <= 42 &&
+              !/\d/.test(last) &&
+              last.split(/\s+/).length >= 2 &&
+              last.split(/\s+/).length <= 5
+            ) {
+              detectedAuthor = cleanPdfAuthor(last);
+            }
+          }
+        }
+
+        if (!parsedDate && joinedText) {
+          const pubMatch = joinedText.match(
+            /(?:first\s+published|published(?:\s+in|\s+on)?|publication\s+date|copyright(?:\s*©)?|©)\s*[:\-–]?\s*((?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(?:\d{1,2},?\s+)?)?(?:1[5-9]|20)\d{2})/i
+          );
+          if (pubMatch) {
+            parsedDate = parsePdfDate(pubMatch[1]);
+          }
+        }
+      } catch {
+        // ignore page text extraction error
+      }
+      if (detectedTitle && detectedAuthor && parsedDate) break;
+    }
+  }
+
+  return {
+    title: detectedTitle,
+    author: detectedAuthor,
+    publicationDate: parsedDate?.formatted,
+    publicationYear: parsedDate?.year,
+  };
+}
+
 // Auto-detect book chapters from PDF Outline OR Table of Contents pages
 export async function detectChapters(pdf: PDFDocumentProxy): Promise<{
   chapters: ChapterItem[];
   detectedTitle?: string;
   detectedAuthor?: string;
+  detectedPublicationDate?: string;
+  detectedPublicationYear?: number;
 }> {
   const numPages = pdf.numPages;
 
-  // Attempt to grab title/author from Page 1 text or PDF metadata
-  let detectedTitle: string | undefined;
-  let detectedAuthor: string | undefined;
-  try {
-    const meta = await pdf.getMetadata();
-    const info = meta.info as Record<string, unknown> | undefined;
-    if (typeof info?.Title === 'string' && info.Title.trim().length > 2) {
-      detectedTitle = info.Title.trim();
-    }
-    if (typeof info?.Author === 'string' && info.Author.trim().length > 2) {
-      detectedAuthor = info.Author.trim();
-    }
-  } catch {
-    // ignore metadata error
-  }
-
-  try {
-    const p1 = await pdf.getPage(1);
-    const p1Text = await p1.getTextContent();
-    const lines = p1Text.items
-      .map((it) => ('str' in it ? it.str.trim() : ''))
-      .filter(Boolean);
-    if (!detectedTitle && lines.length > 0) {
-      detectedTitle = lines.slice(0, 3).join(' ').replace(/:$/, '').trim();
-    }
-    if (!detectedAuthor && lines.length >= 3) {
-      const last = lines[lines.length - 1];
-      if (last.length > 3 && last.length < 40) {
-        detectedAuthor = last;
-      }
-    }
-  } catch {
-    // ignore
-  }
+  // Extract clean title, author(s), and publication date from PDF Info, XMP, and front-matter
+  const {
+    title: detectedTitle,
+    author: detectedAuthor,
+    publicationDate: detectedPublicationDate,
+    publicationYear: detectedPublicationYear,
+  } = await extractPdfMetadata(pdf);
 
   // Strategy 1: Native PDF Outline (Bookmarks)
   try {
@@ -792,7 +1132,13 @@ export async function detectChapters(pdf: PDFDocumentProxy): Promise<{
               ? Math.max(it.startPage, rawItems[idx + 1].startPage - 1)
               : numPages,
         }));
-        return { chapters, detectedTitle, detectedAuthor };
+        return {
+          chapters,
+          detectedTitle,
+          detectedAuthor,
+          detectedPublicationDate,
+          detectedPublicationYear,
+        };
       }
     }
   } catch {
@@ -934,7 +1280,13 @@ export async function detectChapters(pdf: PDFDocumentProxy): Promise<{
       }
     }
 
-    return { chapters, detectedTitle, detectedAuthor };
+    return {
+      chapters,
+      detectedTitle,
+      detectedAuthor,
+      detectedPublicationDate,
+      detectedPublicationYear,
+    };
   }
 
   // Strategy 3: Chunk any arbitrary PDF cleanly into 10-page reading sections
@@ -954,7 +1306,13 @@ export async function detectChapters(pdf: PDFDocumentProxy): Promise<{
     idx++;
   }
 
-  return { chapters, detectedTitle, detectedAuthor };
+  return {
+    chapters,
+    detectedTitle,
+    detectedAuthor,
+    detectedPublicationDate,
+    detectedPublicationYear,
+  };
 }
 
 export interface OcrProgressUpdate {
