@@ -6,8 +6,10 @@ import {
   Calendar,
   Compass,
   Download,
+  FileText,
   Flame,
   Headphones,
+  Image as ImageIcon,
   Languages,
   Loader2,
   Minus,
@@ -18,6 +20,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { downloadCoverImageFile } from '../lib/bookCoverClient';
 import { PRELOADED_OBS_BOOK_ID } from '../lib/languages';
 import type { DailyReadingGoalSnapshot } from '../lib/readingGoal';
 import type { StoredBook } from '../types';
@@ -158,6 +161,8 @@ interface LibraryViewProps {
   onToggleBookBookmark: (bookId: string) => void;
   onUploadPdf: (file: File) => void;
   onDeleteBook: (bookId: string) => void;
+  onExtractPage1Cover?: (bookId: string) => Promise<{ ok: boolean; message: string }>;
+  onFindOfficialCover?: (bookId: string) => Promise<{ ok: boolean; message: string }>;
   onGoToDiscover?: () => void;
   isUploading: boolean;
 }
@@ -176,6 +181,8 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   onToggleBookBookmark,
   onUploadPdf,
   onDeleteBook,
+  onExtractPage1Cover,
+  onFindOfficialCover,
   onGoToDiscover,
   isUploading,
 }) => {
@@ -183,6 +190,11 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [coverMenuBookId, setCoverMenuBookId] = useState<string | null>(null);
+  const [coverBusyBookId, setCoverBusyBookId] = useState<string | null>(null);
+  const [coverNoticeByBook, setCoverNoticeByBook] = useState<
+    Record<string, { ok: boolean; message: string }>
+  >({});
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<LibrarySearchScope>('all');
   const [sortBy, setSortBy] = useState<LibrarySortOption>('recent');
@@ -651,6 +663,102 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     <BookOpen className="w-10 h-10 text-stone-400" />
                   )}
 
+                  {(onExtractPage1Cover || onFindOfficialCover || book.coverDataUrl) && (
+                    <div className="absolute top-2.5 left-2.5 z-10">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCoverMenuBookId((prev) => (prev === book.id ? null : book.id))
+                        }
+                        title="Book cover options (Extract Page 1, Official Cover, Download)"
+                        aria-label={`Cover options for ${book.title}`}
+                        className="h-8 w-8 inline-flex items-center justify-center rounded border border-stone-300/90 dark:border-stone-700 bg-white/95 sepia:bg-[#FBF6E9]/95 dark:bg-[#191816]/95 text-stone-600 dark:text-stone-300 hover:text-amber-800 dark:hover:text-amber-400 shadow-sm transition-colors cursor-pointer"
+                      >
+                        {coverBusyBookId === book.id ? (
+                          <Loader2 className="w-4 h-4 animate-spin text-amber-700 dark:text-amber-400" />
+                        ) : (
+                          <ImageIcon className="w-4 h-4" />
+                        )}
+                      </button>
+
+                      {coverMenuBookId === book.id && (
+                        <div className="mt-1.5 w-52 rounded-md border border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#191816] shadow-lg p-1.5 space-y-1 text-xs">
+                          {onExtractPage1Cover && (
+                            <button
+                              type="button"
+                              disabled={coverBusyBookId === book.id}
+                              onClick={async () => {
+                                setCoverMenuBookId(null);
+                                setCoverBusyBookId(book.id);
+                                const res = await onExtractPage1Cover(book.id);
+                                setCoverNoticeByBook((prev) => ({ ...prev, [book.id]: res }));
+                                setCoverBusyBookId(null);
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded text-left inline-flex items-center gap-2 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer disabled:opacity-50"
+                            >
+                              <FileText className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+                              <span>Extract Page 1 Cover</span>
+                            </button>
+                          )}
+                          {onFindOfficialCover && (
+                            <button
+                              type="button"
+                              disabled={coverBusyBookId === book.id}
+                              onClick={async () => {
+                                setCoverMenuBookId(null);
+                                setCoverBusyBookId(book.id);
+                                const res = await onFindOfficialCover(book.id);
+                                setCoverNoticeByBook((prev) => ({ ...prev, [book.id]: res }));
+                                setCoverBusyBookId(null);
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded text-left inline-flex items-center gap-2 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer disabled:opacity-50"
+                            >
+                              <ImageIcon className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+                              <span>Find Official Cover</span>
+                            </button>
+                          )}
+                          {book.coverDataUrl && (
+                            <button
+                              type="button"
+                              disabled={coverBusyBookId === book.id}
+                              onClick={async () => {
+                                setCoverMenuBookId(null);
+                                setCoverBusyBookId(book.id);
+                                try {
+                                  await downloadCoverImageFile(book.coverDataUrl, book.title);
+                                  setCoverNoticeByBook((prev) => ({
+                                    ...prev,
+                                    [book.id]: {
+                                      ok: true,
+                                      message: 'Downloaded high-res cover image.',
+                                    },
+                                  }));
+                                } catch (err) {
+                                  setCoverNoticeByBook((prev) => ({
+                                    ...prev,
+                                    [book.id]: {
+                                      ok: false,
+                                      message:
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Could not download cover.',
+                                    },
+                                  }));
+                                } finally {
+                                  setCoverBusyBookId(null);
+                                }
+                              }}
+                              className="w-full px-2.5 py-1.5 rounded text-left inline-flex items-center gap-2 text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer disabled:opacity-50"
+                            >
+                              <Download className="w-3.5 h-3.5 text-stone-500 dark:text-stone-400 shrink-0" />
+                              <span>Download Cover</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onToggleBookBookmark(book.id)}
@@ -675,6 +783,32 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
                     />
                   </button>
                 </div>
+
+                {coverNoticeByBook[book.id] && (
+                  <div
+                    className={`px-4 py-1.5 text-[11px] flex items-center justify-between gap-2 border-b border-stone-200/70 dark:border-stone-800/70 ${
+                      coverNoticeByBook[book.id].ok
+                        ? 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                        : 'bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    <span className="truncate">{coverNoticeByBook[book.id].message}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCoverNoticeByBook((prev) => {
+                          const next = { ...prev };
+                          delete next[book.id];
+                          return next;
+                        })
+                      }
+                      aria-label="Dismiss cover notice"
+                      className="shrink-0 opacity-70 hover:opacity-100 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
 
                 {/* Book Details */}
                 <div className="p-4 flex-1 flex flex-col">

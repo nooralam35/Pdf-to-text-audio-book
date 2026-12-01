@@ -1039,18 +1039,18 @@ CRITICAL FIDELITY RULES:
   // Smart Multilingual Book & Diagram AI Translator (Gemini 4 Hydrogen — Server-Side with Automatic Free Fallback)
   app.post('/api/translate-ai', async (req, res) => {
     try {
-      const DEFAULT_TUTOR_PROMPT =
-        'Act as an expert translator and tutor. Translate and explain the content in simple, conversational Hindi, breaking down complex concepts with everyday examples familiar to an Indian audience.';
+      const DEFAULT_TRANSLATOR_PROMPT =
+        'Act as a high-speed, lightweight audiobook assistant. Translate any input into [Target Language] accurately while ignoring conversational filler, greetings, or commentary. Output only the clean translation.';
 
       const {
         blocks,
-        targetLang,
+        targetLang = 'hi',
         preserveTerms = true,
         customTerms = [],
         pageImageBase64,
         bookTitle = 'Book',
         pageNumber = 1,
-        translationStyle = 'tutor',
+        translationStyle = 'faithful',
         tutorPrompt,
       } = req.body ?? {};
 
@@ -1062,11 +1062,11 @@ CRITICAL FIDELITY RULES:
       }
 
       const effectiveStyle: 'faithful' | 'tutor' =
-        translationStyle === 'faithful' ? 'faithful' : 'tutor';
-      const cleanedTutorPrompt =
+        translationStyle === 'tutor' ? 'tutor' : 'faithful';
+      const cleanedPrompt =
         typeof tutorPrompt === 'string' && tutorPrompt.trim().length > 0
           ? tutorPrompt.trim().slice(0, 800)
-          : DEFAULT_TUTOR_PROMPT;
+          : DEFAULT_TRANSLATOR_PROMPT;
 
       const safeCustomTerms = Array.isArray(customTerms)
         ? customTerms.filter((t): t is string => typeof t === 'string').slice(0, 60)
@@ -1125,6 +1125,16 @@ CRITICAL FIDELITY RULES:
           ? `Additional terms to keep untranslated when present: ${safeCustomTerms.slice(0, 40).join(', ')}.`
           : '';
 
+      const targetLangLabel =
+        targetLang === 'hinglish'
+          ? 'Hinglish (conversational Hindi written in Latin/English script)'
+          : langName;
+
+      const resolvedUserPrompt = cleanedPrompt.replace(
+        /\[Target Language\]/gi,
+        targetLangLabel
+      );
+
       const languageGuidance =
         targetLang === 'hi'
           ? 'simple, warm, conversational Hindi (Devanagari script, everyday spoken style that any Indian reader understands easily — avoid overly stiff or archaic phrasing)'
@@ -1134,7 +1144,7 @@ CRITICAL FIDELITY RULES:
 
       const systemInstruction =
         effectiveStyle === 'tutor'
-          ? `${cleanedTutorPrompt}
+          ? `${resolvedUserPrompt}
 
 You are translating and tutoring the reader through "${String(bookTitle).slice(0, 120)}" (Page ${Number(pageNumber) || 1}).
 Follow these clear guidelines:
@@ -1144,20 +1154,20 @@ Follow these clear guidelines:
 4. Technical & Proper Term Preservation: ${preserveTerms ? 'Keep proper nouns and key technical/software terms accurate (you may briefly explain technical terms in parentheses in simple words).' : 'Translate naturally into everyday language while keeping proper names accurate.'} ${extraTermsNote}
 5. Audiobook-Ready Smooth Flow: Write smooth, natural spoken sentences without broken mid-sentence line breaks or markdown symbols (no **bold** or # headings) so Text-to-Speech sounds like a friendly Indian teacher reading aloud.
 6. Image & Diagram Context: If a page screenshot is provided and contains genuine diagrams, charts, or UI callouts, add 1-3 short, friendly tutor notes in ${languageGuidance} inside imageExplanations explaining what the visual shows in simple terms. If the page is text-only, return an empty imageExplanations array.`
-          : `You are a faithful multilingual book translator and audiobook narrator translating "${String(bookTitle).slice(0, 120)}" (Page ${Number(pageNumber) || 1}).
-Follow these strict fidelity rules:
-1. STRICT SOURCE FIDELITY: Translate ONLY what is actually written in the book — sentence-for-sentence and meaning-for-meaning — into clear, natural ${langName}${targetLang === 'hinglish' ? ' (conversational Hindi written clearly in Latin/English script)' : ''}. NEVER invent extra ideas, substitute unrelated topics, or alter the author's meaning.
-2. ANY SOURCE LANGUAGE SUPPORTED: The book may be in Sanskrit, Hindi, Marathi, Urdu, Arabic, Bengali, Tamil, Telugu, Gujarati, Punjabi, English, or mixed scripts. If a page screenshot is attached AND any extracted text block looks garbled/incomplete/legacy-encoded, read the ACTUAL printed words directly from the page screenshot first and translate that exact book text faithfully. If the source block is already in ${langName}, keep it faithful and cleanly formatted in ${langName}.
-3. Technical & Proper Term Preservation: ${preserveTerms ? 'Keep proper nouns and genuine technical/software terms or acronyms that appear in the source text accurate.' : 'Translate naturally while keeping proper names accurate.'} ${extraTermsNote}
-4. Preserve Structure & Hierarchy: Keep Headings concise, preserve verses/shlokas, bullet points, callouts, and table content faithfully.
-5. Audiobook-Ready Formatting: Write smooth, natural flowing sentences in ${langName} without broken mid-sentence line breaks so Text-to-Speech sounds clear and faithful to the book.
-6. Image & Diagram Context: If a page screenshot is provided and contains genuine diagrams, charts, or UI callouts, add 1-3 concise bracketed notes in ${langName} inside imageExplanations describing only the visible labels in the diagram. If the page is text-only (no diagrams/charts), return an empty imageExplanations array.`;
+          : `${resolvedUserPrompt}
+
+Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${String(bookTitle).slice(0, 120)}"):
+1. ACCURATE TRANSLATION ONLY — IGNORE CONVERSATIONAL FILLER: Immediately translate every block into clean, natural ${targetLangLabel}. Strictly ignore and exclude conversational filler, greetings, meta-remarks, explanations, notes, introductions, or commentary. Output ONLY the clean translation for each block's "translatedText".
+2. ANY SOURCE LANGUAGE SUPPORTED: The source text may be in any world language or script. If a page screenshot is attached AND any extracted text block looks garbled, incomplete, or legacy-encoded, read the actual printed text directly from the screenshot and translate that exact text into ${targetLangLabel}. If a block is already in ${targetLangLabel}, preserve it cleanly without commentary.
+3. Term Handling: ${preserveTerms ? 'Keep proper nouns and genuine technical terms or acronyms accurate.' : 'Translate accurately while keeping proper names intact.'} ${extraTermsNote}
+4. Audiobook-Ready Clean Output: Preserve headings, verses, bullets, and paragraph boundaries cleanly without markdown symbols (**bold**, # headings) or filler so narration flows smoothly.
+5. No Image Commentary: Return an empty "imageExplanations" array [].`;
 
       const textPromptPart = {
         text:
           effectiveStyle === 'tutor'
             ? `Translate and explain each JSON block below in ${languageGuidance} as an expert translator and friendly Indian tutor (breaking down complex concepts with everyday Indian examples while keeping headings concise), returning the exact same "id" for every block:\n${JSON.stringify(safeBlocks)}`
-            : `Translate each JSON block below faithfully into ${langName}, returning the exact same "id" for every block:\n${JSON.stringify(safeBlocks)}`,
+            : `Translate each JSON block below accurately into ${targetLangLabel}. Ignore conversational filler and add zero commentary; output only the clean translation for each block with its exact "id":\n${JSON.stringify(safeBlocks)}`,
       };
 
       const imageMatch =
@@ -1247,11 +1257,22 @@ Follow these strict fidelity rules:
         }
       }
 
+      const stripTranslationFiller = (val: string): string => {
+        let out = val.trim();
+        if (effectiveStyle === 'faithful') {
+          out = out.replace(
+            /^(?:sure[,!.\s]+|certainly[,!.\s]+|of course[,!.\s]+)?(?:here(?:'s| is) the (?:clean |accurate )?translation[:\-\s]+|translation[:\-\s]+|यहाँ(?: इसका)? अनुवाद है[:\-\s]+|अनुवाद[:\-\s]+)/i,
+            ''
+          ).trim();
+        }
+        return out;
+      };
+
       const translations: Record<string, string> = {};
       if (parsed && Array.isArray(parsed.items)) {
         for (const item of parsed.items) {
           if (item && typeof item.id === 'string' && typeof item.translatedText === 'string') {
-            const trimmedVal = item.translatedText.trim();
+            const trimmedVal = stripTranslationFiller(item.translatedText);
             if (trimmedVal) {
               translations[item.id] = trimmedVal;
             }
@@ -1289,7 +1310,7 @@ Follow these strict fidelity rules:
       return res.json({
         translations,
         imageExplanations:
-          parsed && Array.isArray(parsed.imageExplanations)
+          effectiveStyle === 'tutor' && parsed && Array.isArray(parsed.imageExplanations)
             ? parsed.imageExplanations.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
             : [],
         engine: 'gemini-4-hydrogen',
@@ -1560,7 +1581,7 @@ Follow these strict fidelity rules:
         languageName = 'Hindi',
         targetLang = 'hi',
         sentenceKind = 'narration',
-        modelTier = 'flash',
+        modelTier = 'lite',
         expressiveness = 'expressive',
       } = req.body ?? {};
       if (typeof text !== 'string' || !text.trim()) {
@@ -1572,35 +1593,28 @@ Follow these strict fidelity rules:
         typeof targetLang === 'string' && ALLOWED_LANGS[targetLang] ? targetLang : 'hi';
       const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
       const safeVoice = allowedVoices.has(voiceName) ? voiceName : 'Kore';
-      const safeTier = modelTier === 'lite' ? 'lite' : 'flash';
+      const safeTier = modelTier === 'flash' ? 'flash' : 'lite';
       const safeExpressiveness =
         expressiveness === 'calm' || expressiveness === 'balanced' ? expressiveness : 'expressive';
 
       const baseStyle =
         typeof voiceStyle === 'string' && voiceStyle.trim()
-          ? voiceStyle.trim().slice(0, 520)
-          : 'Warm, experienced teacher explaining a book aloud to a curious student: expressive vocal rise and fall (intonation), natural conversational rhythm, gentle emphasis on key ideas, and clear breathing pauses — never flat or monotonous';
+          ? voiceStyle.trim().slice(0, 260)
+          : 'Clear, natural audiobook narrator with warm intonation and crisp punctuation pauses';
 
       const expressivenessCue: Record<string, string> = {
-        calm: 'Keep vocal transitions smooth, gentle, and unhurried with soft melodic intonation and comforting pauses.',
-        balanced: 'Use clear, engaging natural intonation with balanced vocal modulation and crisp punctuation pauses.',
-        expressive:
-          'Use rich, lively human pitch modulation (expressive rise and fall), warm emphasis on key words, and deliberate classroom-style breathing pauses — never monotone or flat.',
+        calm: 'Smooth, gentle pacing.',
+        balanced: 'Clear, natural intonation.',
+        expressive: 'Warm, expressive rise-and-fall intonation.',
       };
 
       const prosodyCueByKind: Record<string, string> = {
-        heading:
-          'Speak like an engaging teacher introducing a new chapter or section: slightly slower and welcoming, with a warm upward lift on the main topic and a poised pause at the end.',
-        question:
-          'Speak like an encouraging teacher asking an intriguing question in class: clear rising intonation toward the end, curious warmth, and inviting cadence.',
-        exclamation:
-          'Speak with genuine classroom enthusiasm, lively vocal lift, bright energy, and warm emphasis on the key takeaway.',
-        list:
-          'Speak with crisp instructional cadence: gently highlight the opening point, pause briefly after enumerations, and keep an easy-to-follow teaching rhythm.',
-        caption:
-          'Speak as if pointing to an illustration or diagram beside a student, explaining it clearly with warm conversational clarity.',
-        narration:
-          'Speak like an experienced, beloved teacher narrating aloud: natural human pitch rise-and-fall, warm emphasis on important words, subtle micro-pauses at commas and clauses, and fluid storytelling rhythm — strictly avoid flat, robotic, or monotone delivery.',
+        heading: 'Poised chapter-heading cadence with brief end pause.',
+        question: 'Warm rising question intonation.',
+        exclamation: 'Bright, energetic emphasis.',
+        list: 'Crisp itemized rhythm.',
+        caption: 'Clear descriptive tone.',
+        narration: 'Fluid, natural storytelling pace.',
       };
 
       const safeKind =
@@ -1608,7 +1622,7 @@ Follow these strict fidelity rules:
           ? sentenceKind
           : 'narration';
 
-      const ttsCacheKey = `${safeTier}::${safeVoice}::${safeLang}::${safeKind}::${safeExpressiveness}::${baseStyle.slice(0, 140)}::${clippedText}`;
+      const ttsCacheKey = `${safeTier}::${safeVoice}::${safeLang}::${safeKind}::${safeExpressiveness}::${baseStyle.slice(0, 120)}::${clippedText}`;
       const cachedHit = ttsAudioCache.get(ttsCacheKey);
       if (cachedHit && Date.now() - cachedHit.ts < TTS_CACHE_TTL_MS) {
         // Refresh LRU position
@@ -1648,12 +1662,12 @@ Follow these strict fidelity rules:
           'ne',
         ].includes(safeLang);
         const languageCadence = isUrdu
-          ? 'Speak pure, authentic native Urdu (Fasih Urdu broadcast and literary standard) with original human vocal warmth, accurate Urdu articulation of qaf (ق), khay (خ), ghain (غ), ayn (ع), and aspirated consonants, graceful Adab rhythm, and natural pauses at Urdu full stops (۔) and commas (،) — never flat or robotic.'
+          ? 'Authentic Fasih Urdu pronunciation with natural pauses at Urdu punctuation (۔،).'
           : isArabic
-          ? 'Speak pure, authentic native Arabic (Modern Standard and Classical Fusha) with crisp Arabic makharij and articulation of ayn (ع), ha (ح), qaf (ق), dad (ض), ta (ط), and emphatic consonants, dignified natural human resonance, melodic phrasing, and clear pauses at Arabic commas (،) and full stops — never flat or robotic.'
+          ? 'Authentic Fusha Arabic with crisp makharij and natural phrasing.'
           : isIndic
-          ? `Speak ${String(languageName).slice(0, 40)} with natural, expressive Indian educator cadence, melodic rise-and-fall intonation, clear pauses at purna viram (।) and commas, and crisp pronunciation of English technical terms.`
-          : `Speak ${String(languageName).slice(0, 40)} with natural, expressive educator cadence, melodic rise-and-fall intonation, clear clause pauses, and crisp pronunciation of technical terms.`;
+          ? `Natural ${String(languageName).slice(0, 32)} cadence with clean pauses at purna viram (।) and commas.`
+          : `Natural ${String(languageName).slice(0, 32)} cadence with clean clause pauses.`;
 
         const fullTeacherStyle = `${baseStyle}. ${expressivenessCue[safeExpressiveness]} ${prosodyCueByKind[safeKind]} ${languageCadence}`;
 
@@ -1665,8 +1679,8 @@ Follow these strict fidelity rules:
         const synthesizeSingleChunk = async (
           chunkText: string
         ): Promise<{ pcm: Buffer; sampleRate: number; model: string } | null> => {
-          const directedPrompt = `Read the following passage aloud with this exact vocal delivery (${fullTeacherStyle}):\n\n${chunkText}`;
-          const chunkTimeoutMs = Math.min(34000, Math.max(18000, 12000 + chunkText.length * 14));
+          const directedPrompt = `Read aloud (${fullTeacherStyle}):\n\n${chunkText}`;
+          const chunkTimeoutMs = Math.min(22000, Math.max(10000, 7500 + chunkText.length * 10));
 
           for (const modelName of candidateModels) {
             const attempts = [
@@ -3317,28 +3331,137 @@ Follow these strict fidelity rules:
     }
   };
 
-  // Strip artificial graphic overlays (e.g. Google Books page-curl effect) before fetching
-  const sanitizeCoverUrl = (parsed: URL): string => {
+  // Parse real pixel dimensions directly from PNG/JPEG/WebP binary headers (zero dependencies)
+  const getImageDimensions = (
+    buf: Buffer,
+    contentType: string
+  ): { width: number; height: number } | null => {
+    try {
+      if (buf.byteLength < 24) return null;
+      // PNG: 8-byte signature + IHDR chunk (width @ 16..19, height @ 20..23)
+      if (
+        contentType.includes('png') ||
+        (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
+      ) {
+        const width = buf.readUInt32BE(16);
+        const height = buf.readUInt32BE(20);
+        return width > 0 && height > 0 ? { width, height } : null;
+      }
+
+      // WebP: RIFF....WEBP + VP8 / VP8L / VP8X
+      if (
+        contentType.includes('webp') ||
+        (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP')
+      ) {
+        const chunk = buf.toString('ascii', 12, 16);
+        if (chunk === 'VP8X' && buf.byteLength >= 30) {
+          const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+          const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+          return { width, height };
+        }
+        if (chunk === 'VP8 ' && buf.byteLength >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
+          const width = buf.readUInt16LE(26) & 0x3fff;
+          const height = buf.readUInt16LE(28) & 0x3fff;
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+        if (chunk === 'VP8L' && buf.byteLength >= 25 && buf[20] === 0x2f) {
+          const bits = buf.readUInt32LE(21);
+          const width = (bits & 0x3fff) + 1;
+          const height = ((bits >> 14) & 0x3fff) + 1;
+          return width > 0 && height > 0 ? { width, height } : null;
+        }
+      }
+
+      // JPEG: scan SOF0/SOF1/SOF2/SOF3 markers
+      if (buf[0] === 0xff && buf[1] === 0xd8) {
+        let offset = 2;
+        while (offset + 9 < buf.byteLength) {
+          if (buf[offset] !== 0xff) {
+            offset++;
+            continue;
+          }
+          while (offset < buf.byteLength && buf[offset] === 0xff) offset++;
+          if (offset >= buf.byteLength) break;
+          const marker = buf[offset];
+          offset++;
+          if (marker === 0xd9 || marker === 0xda) break; // EOI or SOS
+          if (marker >= 0xd0 && marker <= 0xd8) continue; // standalone markers
+          if (offset + 2 > buf.byteLength) break;
+          const segLen = buf.readUInt16BE(offset);
+          if (segLen < 2 || offset + segLen > buf.byteLength) break;
+          if (
+            marker === 0xc0 ||
+            marker === 0xc1 ||
+            marker === 0xc2 ||
+            marker === 0xc3 ||
+            marker === 0xc5 ||
+            marker === 0xc6 ||
+            marker === 0xc7 ||
+            marker === 0xc9 ||
+            marker === 0xca ||
+            marker === 0xcb
+          ) {
+            const height = buf.readUInt16BE(offset + 3);
+            const width = buf.readUInt16BE(offset + 5);
+            return width > 0 && height > 0 ? { width, height } : null;
+          }
+          offset += segLen;
+        }
+      }
+    } catch {
+      // ignore malformed image header
+    }
+    return null;
+  };
+
+  // Strip artificial graphic overlays (e.g. Google Books page-curl effect) and request highest original resolution
+  const sanitizeCoverUrl = (parsed: URL, preferMaxRes = true): string => {
     const clean = new URL(parsed.toString());
     if (/^books\.google\.com$/i.test(clean.hostname) || /^books\.googleusercontent\.com$/i.test(clean.hostname)) {
       clean.protocol = 'https:';
       clean.searchParams.delete('edge');
-      const z = clean.searchParams.get('zoom');
-      if (z === '5' || z === '1') {
-        clean.searchParams.set('zoom', '2');
+      if (preferMaxRes) {
+        const z = clean.searchParams.get('zoom');
+        if (z === '5' || z === '1' || z === '2') {
+          clean.searchParams.set('zoom', '3');
+        }
       }
+    }
+    if (/^covers\.openlibrary\.org$/i.test(clean.hostname) && preferMaxRes) {
+      clean.pathname = clean.pathname.replace(/-[SM]\.jpg$/i, '-L.jpg');
     }
     return clean.toString();
   };
 
+  // Reject watermarked stock-photo, preview, or placeholder cover URLs before fetching
+  const WATERMARK_OR_PLACEHOLDER_URL_RE =
+    /(watermark|shutterstock|istockphoto|gettyimages|alamy|depositphotos|123rf|dreamstime|no[_-]?cover|nophoto|image[_-]?not[_-]?available|placeholder|missing[_-]?cover|default[_-]?book)/i;
+
   const safeFetchCoverImage = async (
     rawUrl: string,
-    opts: { timeoutMs?: number; minBytes?: number; maxRedirects?: number } = {}
-  ): Promise<{ buffer: Buffer; contentType: string } | null> => {
-    const { timeoutMs = 8000, minBytes = 2000, maxRedirects = 4 } = opts;
+    opts: {
+      timeoutMs?: number;
+      minBytes?: number;
+      minWidth?: number;
+      minHeight?: number;
+      maxRedirects?: number;
+      preferMaxRes?: boolean;
+      verifyBookAspect?: boolean;
+    } = {}
+  ): Promise<{ buffer: Buffer; contentType: string; width: number; height: number } | null> => {
+    const {
+      timeoutMs = 6000,
+      minBytes = 3200,
+      minWidth = 220,
+      minHeight = 300,
+      maxRedirects = 4,
+      preferMaxRes = true,
+      verifyBookAspect = true,
+    } = opts;
     let currentUrl = rawUrl;
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
+      if (WATERMARK_OR_PLACEHOLDER_URL_RE.test(currentUrl)) return null;
       const validated = parseAllowedCoverUrl(currentUrl);
       if (!validated) return null;
 
@@ -3346,7 +3469,7 @@ Follow these strict fidelity rules:
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       let res: Response;
       try {
-        res = await fetch(sanitizeCoverUrl(validated), {
+        res = await fetch(sanitizeCoverUrl(validated, preferMaxRes), {
           method: 'GET',
           redirect: 'manual',
           signal: controller.signal,
@@ -3374,30 +3497,51 @@ Follow these strict fidelity rules:
 
       if (!res.ok) return null;
       const ct = (res.headers.get('content-type') || '').toLowerCase();
-      // Reject non-image responses and SVG payloads (no vector overlays or active content)
-      if (!ct.startsWith('image/') || ct.includes('svg')) return null;
+      // Reject non-image responses, GIF placeholders, and SVG payloads (no vector overlays or active content)
+      if (!ct.startsWith('image/') || ct.includes('svg') || ct.includes('gif')) return null;
 
       const declaredLen = Number(res.headers.get('content-length') || '0');
-      if (Number.isFinite(declaredLen) && declaredLen > 5 * 1024 * 1024) {
+      if (Number.isFinite(declaredLen) && declaredLen > 8 * 1024 * 1024) {
         return null;
       }
 
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength < minBytes || buf.byteLength > 5 * 1024 * 1024) {
+      if (buf.byteLength < minBytes || buf.byteLength > 8 * 1024 * 1024) {
         return null;
       }
-      return { buffer: buf, contentType: ct.split(';')[0].trim() || 'image/jpeg' };
+      const dims = getImageDimensions(buf, ct);
+      if (dims) {
+        if (dims.width < minWidth || dims.height < minHeight) {
+          return null;
+        }
+        if (verifyBookAspect) {
+          const aspect = dims.height / dims.width;
+          if (aspect < 1.02 || aspect > 2.25) {
+            return null;
+          }
+        }
+      }
+      return {
+        buffer: buf,
+        contentType: ct.split(';')[0].trim() || 'image/jpeg',
+        width: dims?.width ?? 0,
+        height: dims?.height ?? 0,
+      };
     }
     return null;
   };
 
-  // Bounded in-memory LRU cache for resolved pristine book covers
+  // Bounded in-memory LRU cache + in-flight deduplication for verified high-res book covers
   interface ResolvedCoverCacheEntry {
     buffer: Buffer | null;
     contentType: string;
+    width: number;
+    height: number;
+    source: string;
     expiresAt: number;
   }
   const resolvedCoverCache = new Map<string, ResolvedCoverCacheEntry>();
+  const inFlightCoverResolutions = new Map<string, Promise<ResolvedCoverCacheEntry>>();
   const RESOLVED_COVER_CACHE_MAX = 240;
 
   const setResolvedCoverCache = (key: string, entry: ResolvedCoverCacheEntry) => {
@@ -3417,12 +3561,30 @@ Follow these strict fidelity rules:
       if (!parseAllowedCoverUrl(rawUrl)) {
         return res.status(400).json({ error: 'Invalid cover URL.' });
       }
-      const fetched = await safeFetchCoverImage(rawUrl, { timeoutMs: 10000, minBytes: 1200 });
+      const fetched =
+        (await safeFetchCoverImage(rawUrl, {
+          timeoutMs: 10000,
+          minBytes: 1500,
+          minWidth: 120,
+          minHeight: 160,
+          preferMaxRes: true,
+        })) ??
+        (await safeFetchCoverImage(rawUrl, {
+          timeoutMs: 8000,
+          minBytes: 1200,
+          minWidth: 80,
+          minHeight: 100,
+          preferMaxRes: false,
+        }));
       if (!fetched) {
         return res.status(404).end();
       }
       res.setHeader('Content-Type', fetched.contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (fetched.width > 0 && fetched.height > 0) {
+        res.setHeader('X-Cover-Width', String(fetched.width));
+        res.setHeader('X-Cover-Height', String(fetched.height));
+      }
       res.setHeader('Cache-Control', 'public, max-age=86400');
       return res.send(fetched.buffer);
     } catch {
@@ -3451,7 +3613,54 @@ Follow these strict fidelity rules:
     }
   };
 
-  // GET /api/books/resolve-cover — Fetches pristine, watermark-free publisher covers (Open Library -> Google Books)
+  const normalizeBookMatchText = (value: string): string =>
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const scoreCoverTitleAuthorMatch = (
+    targetTitle: string,
+    targetAuthor: string,
+    candTitle?: string,
+    candAuthors?: string[]
+  ): number => {
+    const normTarget = normalizeBookMatchText(targetTitle);
+    const normCand = normalizeBookMatchText(candTitle || '');
+    if (!normTarget || !normCand) return 0;
+
+    let score = 0;
+    if (normCand === normTarget) {
+      score += 100;
+    } else if (normCand.startsWith(normTarget) || normTarget.startsWith(normCand)) {
+      score += 70;
+    } else {
+      const targetTokens = new Set(normTarget.split(' ').filter((w) => w.length > 2));
+      const candTokens = new Set(normCand.split(' ').filter((w) => w.length > 2));
+      if (targetTokens.size > 0) {
+        let overlap = 0;
+        for (const t of targetTokens) {
+          if (candTokens.has(t)) overlap++;
+        }
+        const ratio = overlap / targetTokens.size;
+        if (ratio < 0.5) return 0; // Avoid unrelated book covers
+        score += Math.round(ratio * 60);
+      }
+    }
+
+    if (targetAuthor && candAuthors && candAuthors.length > 0) {
+      const normAuthor = normalizeBookMatchText(targetAuthor);
+      const authorTokens = normAuthor.split(' ').filter((w) => w.length > 2);
+      const joinedCandAuthors = normalizeBookMatchText(candAuthors.join(' '));
+      if (authorTokens.some((tok) => joinedCandAuthors.includes(tok))) {
+        score += 35;
+      }
+    }
+    return score;
+  };
+
+  // GET /api/books/resolve-cover — Efficiently resolves verified, high-resolution, watermark-free official publisher covers
   app.get('/api/books/resolve-cover', async (req, res) => {
     try {
       const rawTitle = typeof req.query.title === 'string' ? req.query.title : '';
@@ -3475,130 +3684,251 @@ Follow these strict fidelity rules:
       }
 
       const cacheKey = `${cleanIsbn}|${cleanTitle.toLowerCase()}|${cleanAuthor.toLowerCase()}`;
-      const cached = resolvedCoverCache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) {
-        if (!cached.buffer) {
+      const sendResolved = (entry: ResolvedCoverCacheEntry) => {
+        if (!entry.buffer) {
           return res.status(404).end();
         }
-        res.setHeader('Content-Type', cached.contentType);
+        res.setHeader('Content-Type', entry.contentType);
         res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('X-Cover-Source', entry.source);
+        res.setHeader('X-Cover-Verified', 'high-res-clean');
+        if (entry.width > 0 && entry.height > 0) {
+          res.setHeader('X-Cover-Width', String(entry.width));
+          res.setHeader('X-Cover-Height', String(entry.height));
+        }
         res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.send(cached.buffer);
+        return res.send(entry.buffer);
+      };
+
+      const cached = resolvedCoverCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return sendResolved(cached);
       }
 
-      let found: { buffer: Buffer; contentType: string } | null = null;
-
-      // 1. Direct Open Library ISBN cover (pristine publisher jacket)
-      if (!found && (cleanIsbn.length === 10 || cleanIsbn.length === 13)) {
-        found = await safeFetchCoverImage(
-          `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(cleanIsbn)}-L.jpg?default=false`,
-          { timeoutMs: 5500, minBytes: 2500 }
-        );
+      // Coalesce concurrent requests for the same book cover
+      const existingTask = inFlightCoverResolutions.get(cacheKey);
+      if (existingTask) {
+        return sendResolved(await existingTask);
       }
 
-      // 2. Open Library Search API -> pristine high-resolution cover_i
-      if (!found && cleanTitle.length >= 2) {
-        try {
+      const resolveTask = (async (): Promise<ResolvedCoverCacheEntry> => {
+        type CoverCandidate = {
+          buffer: Buffer;
+          contentType: string;
+          width: number;
+          height: number;
+          source: string;
+        };
+        let bestFound: CoverCandidate | null = null;
+        const isHighRes = (c: CoverCandidate | null): boolean =>
+          Boolean(c && (c.width >= 460 || c.height >= 620 || c.buffer.byteLength >= 50_000));
+
+        const considerCandidate = (
+          fetched: { buffer: Buffer; contentType: string; width: number; height: number } | null,
+          source: string
+        ) => {
+          if (!fetched) return;
+          const cand: CoverCandidate = { ...fetched, source };
+          if (!bestFound) {
+            bestFound = cand;
+            return;
+          }
+          const candArea = cand.width * cand.height;
+          const bestArea = bestFound.width * bestFound.height;
+          if (candArea > bestArea || (candArea === bestArea && cand.buffer.byteLength > bestFound.buffer.byteLength)) {
+            bestFound = cand;
+          }
+        };
+
+        // 1. Direct Open Library ISBN cover (-L high-resolution publisher jacket)
+        if (cleanIsbn.length === 10 || cleanIsbn.length === 13) {
+          const fetched = await safeFetchCoverImage(
+            `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(cleanIsbn)}-L.jpg?default=false`,
+            { timeoutMs: 4200, minBytes: 4000, minWidth: 240, minHeight: 320, verifyBookAspect: true }
+          );
+          considerCandidate(fetched, 'Open Library (ISBN)');
+        }
+
+        // 2. Parallel Open Library + Google Books metadata lookup for fast verified cover discovery
+        if (!isHighRes(bestFound) && cleanTitle.length >= 2) {
           const olParams = new URLSearchParams({
             title: cleanTitle,
-            limit: '5',
-            fields: 'cover_i,isbn',
+            limit: '6',
+            fields: 'title,author_name,cover_i,isbn',
           });
           if (cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
             olParams.set('author', cleanAuthor);
           }
-          const olData = (await fetchCoverMetadataJson(
-            `https://openlibrary.org/search.json?${olParams.toString()}`,
-            4500
-          )) as { docs?: Array<{ cover_i?: number; isbn?: string[] }> } | null;
 
-          const coverIds: number[] = [];
-          for (const doc of olData?.docs ?? []) {
-            if (typeof doc.cover_i === 'number' && doc.cover_i > 0 && !coverIds.includes(doc.cover_i)) {
-              coverIds.push(doc.cover_i);
-            }
-            if (coverIds.length >= 3) break;
-          }
-
-          for (const coverId of coverIds) {
-            found = await safeFetchCoverImage(
-              `https://covers.openlibrary.org/b/id/${coverId}-L.jpg?default=false`,
-              { timeoutMs: 5000, minBytes: 2500 }
-            );
-            if (found) break;
-          }
-        } catch {
-          // Fall through to Google Books publisher covers
-        }
-      }
-
-      // 3. Google Books Volumes API -> pristine publisher artwork (with edge=curl stripped)
-      if (!found && cleanTitle.length >= 2) {
-        try {
           const primaryTitle = cleanTitle.split(/[:;(]/)[0].trim() || cleanTitle;
-          const qParts = [`intitle:${primaryTitle.slice(0, 80)}`];
-          if (cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
+          const qParts =
+            cleanIsbn.length >= 10
+              ? [`isbn:${cleanIsbn}`]
+              : [`intitle:${primaryTitle.slice(0, 80)}`];
+          if (cleanIsbn.length < 10 && cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
             const firstAuthor = cleanAuthor.split(',')[0].trim();
             if (firstAuthor) qParts.push(`inauthor:${firstAuthor.slice(0, 45)}`);
           }
           const gbParams = new URLSearchParams({
             q: qParts.join(' '),
-            maxResults: '4',
+            maxResults: '5',
             printType: 'books',
           });
-          const gbData = (await fetchCoverMetadataJson(
-            `https://www.googleapis.com/books/v1/volumes?${gbParams.toString()}`,
-            4500
-          )) as {
+
+          const [olRaw, gbRaw] = await Promise.all([
+            fetchCoverMetadataJson(`https://openlibrary.org/search.json?${olParams.toString()}`, 3800),
+            fetchCoverMetadataJson(`https://www.googleapis.com/books/v1/volumes?${gbParams.toString()}`, 3800),
+          ]);
+
+          const olData = olRaw as {
+            docs?: Array<{ title?: string; author_name?: string[]; cover_i?: number; isbn?: string[] }>;
+          } | null;
+          const gbData = gbRaw as {
             items?: Array<{
+              id?: string;
               volumeInfo?: {
+                title?: string;
+                authors?: string[];
                 imageLinks?: {
                   extraLarge?: string;
                   large?: string;
                   medium?: string;
                   thumbnail?: string;
-                  smallThumbnail?: string;
                 };
               };
             }>;
           } | null;
 
-          for (const item of gbData?.items ?? []) {
-            const links = item?.volumeInfo?.imageLinks;
-            const rawImg =
-              links?.extraLarge ||
-              links?.large ||
-              links?.medium ||
-              links?.thumbnail ||
-              links?.smallThumbnail;
-            if (!rawImg) continue;
-            found = await safeFetchCoverImage(rawImg, { timeoutMs: 5500, minBytes: 2500 });
-            if (found) break;
+          // Build prioritized, deduplicated verified candidate URLs from both official sources
+          const candidateQueue: Array<{ url: string; source: string }> = [];
+          const seenUrls = new Set<string>();
+          const pushCandidate = (url: string, source: string) => {
+            if (!url || seenUrls.has(url)) return;
+            seenUrls.add(url);
+            candidateQueue.push({ url, source });
+          };
+
+          const scoredOl = (olData?.docs ?? [])
+            .filter((doc) => typeof doc.cover_i === 'number' && doc.cover_i > 0)
+            .map((doc) => ({
+              coverId: doc.cover_i as number,
+              score: scoreCoverTitleAuthorMatch(cleanTitle, cleanAuthor, doc.title, doc.author_name),
+            }))
+            .filter((item) => item.score >= 45)
+            .sort((a, b) => b.score - a.score);
+
+          for (const item of scoredOl.slice(0, 2)) {
+            pushCandidate(
+              `https://covers.openlibrary.org/b/id/${item.coverId}-L.jpg?default=false`,
+              'Open Library'
+            );
           }
-        } catch {
-          // No pristine remote cover available
+
+          const scoredGb = (gbData?.items ?? [])
+            .map((item) => ({
+              item,
+              score:
+                cleanIsbn.length >= 10
+                  ? 100
+                  : scoreCoverTitleAuthorMatch(
+                      cleanTitle,
+                      cleanAuthor,
+                      item?.volumeInfo?.title,
+                      item?.volumeInfo?.authors
+                    ),
+            }))
+            .filter((entry) => entry.score >= 45)
+            .sort((a, b) => b.score - a.score);
+
+          for (const { item } of scoredGb.slice(0, 2)) {
+            const links = item?.volumeInfo?.imageLinks;
+            if (item?.id) {
+              pushCandidate(
+                `https://books.google.com/books/publisher/content/images/frontcover/${encodeURIComponent(item.id)}?fife=w1200&source=gbs_api`,
+                'Google Books'
+              );
+            }
+            if (links?.extraLarge) pushCandidate(links.extraLarge, 'Google Books');
+            if (links?.large) pushCandidate(links.large, 'Google Books');
+            if (links?.medium) pushCandidate(links.medium, 'Google Books');
+            if (links?.thumbnail) {
+              try {
+                const u0 = new URL(links.thumbnail);
+                u0.protocol = 'https:';
+                u0.searchParams.delete('edge');
+                u0.searchParams.set('zoom', '0');
+                pushCandidate(u0.toString(), 'Google Books');
+              } catch {
+                // ignore malformed URL
+              }
+            }
+          }
+
+          // Fetch top 2 candidates in parallel first for minimum latency, then fallback sequentially if needed
+          const initialBatch = candidateQueue.slice(0, 2);
+          if (initialBatch.length > 0) {
+            const batchResults = await Promise.all(
+              initialBatch.map(async (c) => ({
+                source: c.source,
+                fetched: await safeFetchCoverImage(c.url, {
+                  timeoutMs: 4200,
+                  minBytes: 4000,
+                  minWidth: 240,
+                  minHeight: 320,
+                  verifyBookAspect: true,
+                }),
+              }))
+            );
+            for (const r of batchResults) {
+              considerCandidate(r.fetched, r.source);
+            }
+          }
+
+          if (!isHighRes(bestFound)) {
+            for (const c of candidateQueue.slice(2, 6)) {
+              const fetched = await safeFetchCoverImage(c.url, {
+                timeoutMs: 4000,
+                minBytes: 4000,
+                minWidth: 240,
+                minHeight: 320,
+                verifyBookAspect: true,
+              });
+              considerCandidate(fetched, c.source);
+              if (isHighRes(bestFound)) break;
+            }
+          }
         }
-      }
 
-      if (!found) {
-        setResolvedCoverCache(cacheKey, {
-          buffer: null,
-          contentType: 'image/jpeg',
-          expiresAt: Date.now() + 30 * 60 * 1000,
-        });
-        return res.status(404).end();
-      }
+        const resolved = bestFound as CoverCandidate | null;
+        const entry: ResolvedCoverCacheEntry = resolved
+          ? {
+              buffer: resolved.buffer,
+              contentType: resolved.contentType,
+              width: resolved.width,
+              height: resolved.height,
+              source: resolved.source,
+              expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+            }
+          : {
+              buffer: null,
+              contentType: 'image/jpeg',
+              width: 0,
+              height: 0,
+              source: '',
+              expiresAt: Date.now() + 30 * 60 * 1000,
+            };
 
-      setResolvedCoverCache(cacheKey, {
-        buffer: found.buffer,
-        contentType: found.contentType,
-        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
+        setResolvedCoverCache(cacheKey, entry);
+        return entry;
+      })().finally(() => {
+        if (inFlightCoverResolutions.get(cacheKey) === resolveTask) {
+          inFlightCoverResolutions.delete(cacheKey);
+        }
       });
 
-      res.setHeader('Content-Type', found.contentType);
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      return res.send(found.buffer);
+      resolveTask.catch(() => {});
+      inFlightCoverResolutions.set(cacheKey, resolveTask);
+      return sendResolved(await resolveTask);
     } catch {
       return res.status(404).end();
     }
@@ -3899,7 +4229,7 @@ Follow these strict fidelity rules:
         chapterTitle,
         text,
         targetLang = 'en',
-        translationStyle = 'tutor',
+        translationStyle = 'faithful',
         tutorPrompt,
       } = req.body ?? {};
       if (typeof text !== 'string' || text.trim().length < 40) {
@@ -3922,11 +4252,12 @@ Follow these strict fidelity rules:
             : targetLang === 'hinglish'
               ? 'simple, conversational Hindi in Latin script (Hinglish)'
               : langMeta.name;
-      const isTutorSummary = translationStyle !== 'faithful';
-      const effectiveSummaryTutorPrompt =
+      const isTutorSummary = translationStyle === 'tutor';
+      const effectiveSummaryTutorPrompt = (
         typeof tutorPrompt === 'string' && tutorPrompt.trim().length > 0
           ? tutorPrompt.trim().slice(0, 800)
-          : 'Act as an expert translator and tutor. Translate and explain the content in simple, conversational Hindi, breaking down complex concepts with everyday examples familiar to an Indian audience.';
+          : 'You are an expert translator. Immediately translate any text provided into [Target Language]. Do not alter the meaning or add commentary, just output the translation.'
+      ).replace(/\[Target Language\]/gi, summaryLangInstruction);
 
       // 1. Optional Gemini AI structured summary when API key is configured
       const ai = getGeminiClient();

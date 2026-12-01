@@ -1,6 +1,6 @@
 import { PDFDocument } from 'pdf-lib';
 import type { LoadedPdf } from './pdfEngine';
-import { renderPageToDataUrl } from './pdfEngine';
+import { extractHighResCoverFromPage1, renderPageToDataUrl } from './pdfEngine';
 import { getLanguageOption } from './languages';
 import type {
   AnnotationStroke,
@@ -147,43 +147,114 @@ export async function exportTranslatedPdf(
   const totalSteps = pages.length + (includeCover ? 1 : 0);
   let stepDone = 0;
 
-  // 1. Original Full-Bleed Cover Page (Page 1 untouched)
+  // 1. High-Resolution Exact Cover Page (either Official Original Cover or Page 1 untouched)
   if (includeCover) {
-    onProgress?.(0, totalSteps, 'Extracting high-resolution original cover page...');
-    let coverDataUrl = book.coverDataUrl;
+    const useOfficialCover =
+      book.coverSource === 'official' && Boolean(book.coverDataUrl);
+    onProgress?.(
+      0,
+      totalSteps,
+      useOfficialCover
+        ? 'Embedding high-resolution official original cover...'
+        : 'Extracting high-resolution original Page 1 cover...'
+    );
+
+    let coverSrc = book.coverDataUrl;
     let coverW = pageW;
     let coverH = pageH;
-    try {
-      const hiCover = await renderPageToDataUrl(pdf, 1, 2.4, 'image/jpeg', 0.94);
-      coverDataUrl = hiCover.dataUrl;
-      const p1 = await pdf.getPage(1);
-      const vp1 = p1.getViewport({ scale: 1.0 });
-      coverW = vp1.width;
-      coverH = vp1.height;
-    } catch {
-      // fallback to stored coverDataUrl
+
+    if (!useOfficialCover) {
+      try {
+        const hiCover = await extractHighResCoverFromPage1(pdf);
+        coverSrc = hiCover.dataUrl;
+        const p1 = await pdf.getPage(1);
+        const vp1 = p1.getViewport({ scale: 1.0 });
+        coverW = vp1.width;
+        coverH = vp1.height;
+      } catch {
+        // fallback to stored coverDataUrl
+      }
     }
 
-    if (coverDataUrl && coverDataUrl.startsWith('data:image/')) {
+    if (coverSrc) {
       try {
-        const coverBytes = dataUrlToUint8Array(coverDataUrl);
-        if (coverBytes.byteLength > 0) {
-          const isPng = coverDataUrl.startsWith('data:image/png');
-          const isJpg =
-            coverDataUrl.startsWith('data:image/jpeg') ||
-            coverDataUrl.startsWith('data:image/jpg');
-          if (isPng || isJpg) {
-            const embeddedCover = isPng
-              ? await outPdf.embedPng(coverBytes)
-              : await outPdf.embedJpg(coverBytes);
-            const coverPage = outPdf.addPage([coverW, coverH]);
-            coverPage.drawImage(embeddedCover, {
-              x: 0,
-              y: 0,
-              width: coverW,
-              height: coverH,
-            });
+        let coverBytes: Uint8Array | null = null;
+        let isPng = false;
+
+        if (coverSrc.startsWith('data:image/')) {
+          if (coverSrc.startsWith('data:image/png')) {
+            coverBytes = dataUrlToUint8Array(coverSrc);
+            isPng = true;
+          } else if (
+            coverSrc.startsWith('data:image/jpeg') ||
+            coverSrc.startsWith('data:image/jpg')
+          ) {
+            coverBytes = dataUrlToUint8Array(coverSrc);
+            isPng = false;
+          } else {
+            // Convert WebP or other raster format losslessly to PNG at exact native resolution for pdf-lib
+            const imgEl = await loadImage(coverSrc);
+            const tmp = document.createElement('canvas');
+            tmp.width = imgEl.naturalWidth || 1200;
+            tmp.height = imgEl.naturalHeight || 1800;
+            const tctx = tmp.getContext('2d');
+            if (tctx) {
+              tctx.drawImage(imgEl, 0, 0);
+              coverBytes = dataUrlToUint8Array(tmp.toDataURL('image/png'));
+              isPng = true;
+            }
           }
+        } else if (coverSrc.startsWith('/api/books/')) {
+          const resp = await fetch(coverSrc);
+          if (resp.ok) {
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (ct.includes('png')) {
+              coverBytes = new Uint8Array(await resp.arrayBuffer());
+              isPng = true;
+            } else if (ct.includes('jpeg') || ct.includes('jpg')) {
+              coverBytes = new Uint8Array(await resp.arrayBuffer());
+              isPng = false;
+            } else if (ct.startsWith('image/') && !ct.includes('svg')) {
+              const blobUrl = URL.createObjectURL(await resp.blob());
+              try {
+                const imgEl = await loadImage(blobUrl);
+                const tmp = document.createElement('canvas');
+                tmp.width = imgEl.naturalWidth || 1200;
+                tmp.height = imgEl.naturalHeight || 1800;
+                const tctx = tmp.getContext('2d');
+                if (tctx) {
+                  tctx.drawImage(imgEl, 0, 0);
+                  coverBytes = dataUrlToUint8Array(tmp.toDataURL('image/png'));
+                  isPng = true;
+                }
+              } finally {
+                URL.revokeObjectURL(blobUrl);
+              }
+            }
+          }
+        }
+
+        if (coverBytes && coverBytes.byteLength > 0) {
+          const embeddedCover = isPng
+            ? await outPdf.embedPng(coverBytes)
+            : await outPdf.embedJpg(coverBytes);
+
+          if (useOfficialCover && embeddedCover.width > 0 && embeddedCover.height > 0) {
+            // Match the exact aspect ratio of the official cover with zero cropping or distortion
+            coverW = pageW;
+            coverH = Math.max(
+              320,
+              Math.min(1000, Math.round(pageW * (embeddedCover.height / embeddedCover.width)))
+            );
+          }
+
+          const coverPage = outPdf.addPage([coverW, coverH]);
+          coverPage.drawImage(embeddedCover, {
+            x: 0,
+            y: 0,
+            width: coverW,
+            height: coverH,
+          });
         }
       } catch {
         // Non-fatal cover image failure — continue exporting translated pages

@@ -1832,9 +1832,9 @@ const TranslatedReaderPaneInner: React.FC<TranslatedReaderPaneProps> = ({
             <span className="hidden md:inline text-xs text-stone-500 dark:text-stone-400 whitespace-nowrap">
               ·{' '}
               {translatedPage.engine === 'ai'
-                ? translatedPage.translationStyle === 'faithful'
-                  ? 'Smart AI · Faithful'
-                  : 'Smart AI · Tutor'
+                ? translatedPage.translationStyle === 'tutor'
+                  ? 'Smart AI · Tutor'
+                  : 'Smart AI · Expert'
                 : 'Free Open'}
             </span>
           )}

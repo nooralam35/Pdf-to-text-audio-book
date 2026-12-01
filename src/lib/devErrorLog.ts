@@ -251,6 +251,13 @@ export function installDevErrorCapture(): void {
 
   window.addEventListener('unhandledrejection', (event: PromiseRejectionEvent) => {
     const reason = event.reason;
+    const isAbortError =
+      (reason instanceof DOMException && reason.name === 'AbortError') ||
+      (reason instanceof Error && reason.name === 'AbortError');
+    if (isAbortError) {
+      event.preventDefault();
+      return;
+    }
     if (reason instanceof Error) {
       logDevError('promise', reason, 'Unhandled Promise Rejection');
     } else {

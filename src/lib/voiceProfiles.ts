@@ -71,7 +71,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'urdu-female',
     voiceName: 'Kore',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Zainab',
     gender: 'Female',
     category: 'Urdu',
@@ -90,7 +90,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'urdu-male',
     voiceName: 'Charon',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Tariq',
     gender: 'Male',
     category: 'Urdu',
@@ -109,7 +109,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'arabic-female',
     voiceName: 'Zephyr',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Layla',
     gender: 'Female',
     category: 'Arabic',
@@ -128,7 +128,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'arabic-male',
     voiceName: 'Fenrir',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Umar',
     gender: 'Male',
     category: 'Arabic',
@@ -147,7 +147,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'female-teacher',
     voiceName: 'Kore',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Meera',
     gender: 'Female',
     category: 'Teacher',
@@ -164,7 +164,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'male-teacher',
     voiceName: 'Charon',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Aarav',
     gender: 'Male',
     category: 'Teacher',
@@ -181,7 +181,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'female-expressive',
     voiceName: 'Zephyr',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Zephyr',
     gender: 'Female',
     category: 'Expressive',
@@ -197,7 +197,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'male-expressive',
     voiceName: 'Puck',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Puck',
     gender: 'Male',
     category: 'Expressive',
@@ -213,7 +213,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'female-natural',
     voiceName: 'Kore',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Kore',
     gender: 'Female',
     category: 'Natural',
@@ -229,7 +229,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'male-natural',
     voiceName: 'Fenrir',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Fenrir',
     gender: 'Male',
     category: 'Natural',
@@ -261,7 +261,7 @@ export const AI_VOICE_PROFILES: AiVoiceProfile[] = [
   {
     id: 'male-deep',
     voiceName: 'Charon',
-    modelTier: 'flash',
+    modelTier: 'lite',
     name: 'Charon',
     gender: 'Male',
     category: 'Deep',

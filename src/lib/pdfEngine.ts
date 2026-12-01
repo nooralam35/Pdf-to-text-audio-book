@@ -222,6 +222,58 @@ export async function renderPageToDataUrl(
   });
 }
 
+/**
+ * Extracts Page 1 of the PDF as a high-resolution, exact, unaltered book cover
+ * with zero watermarks, borders, or overlays.
+ */
+export async function extractHighResCoverFromPage1(
+  pdf: PDFDocumentProxy
+): Promise<{ dataUrl: string; width: number; height: number }> {
+  return withPageRenderLock(pdf, 1, async () => {
+    const page = await pdf.getPage(1);
+    const scale = 2.4;
+    const baseViewport = page.getViewport({ scale });
+    const maxDim = typeof window !== 'undefined' && window.innerWidth < 768 ? 1800 : 2400;
+    const clampRatio = Math.min(1, maxDim / Math.max(1, baseViewport.width, baseViewport.height));
+    const viewport =
+      clampRatio < 1 ? page.getViewport({ scale: scale * clampRatio }) : baseViewport;
+
+    const canvas = document.createElement('canvas');
+    const targetW = Math.max(1, Math.floor(viewport.width));
+    const targetH = Math.max(1, Math.floor(viewport.height));
+    canvas.width = targetW;
+    canvas.height = targetH;
+
+    try {
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) throw new Error('Could not initialize offscreen canvas for cover extraction');
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetW, targetH);
+
+      await page.render({
+        canvasContext: ctx,
+        viewport,
+        canvas,
+      }).promise;
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.95);
+      return {
+        dataUrl,
+        width: targetW,
+        height: targetH,
+      };
+    } finally {
+      releaseCanvas(canvas);
+      try {
+        page.cleanup();
+      } catch {
+        // ignore cleanup race
+      }
+    }
+  });
+}
+
 // Matrix multiplication for PDF 2D affine transforms [a, b, c, d, e, f]
 function multiplyMatrix(m1: number[], m2: number[]): number[] {
   return [

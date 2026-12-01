@@ -62,6 +62,7 @@ import {
 import {
   detectChapters,
   detectGarbledBlocks,
+  extractHighResCoverFromPage1,
   extractPageContent,
   extractPdfMetadata,
   loadPdfFromBuffer,
@@ -70,6 +71,7 @@ import {
   runClientOcrOnPage,
   type LoadedPdf,
 } from './lib/pdfEngine';
+import { fetchOfficialBookCover } from './lib/bookCoverClient';
 import { exportTranslatedPdf } from './lib/pdfExporter';
 import {
   countTranslationsForBookLang,
@@ -109,6 +111,8 @@ import {
 import {
   checkServerCapabilities,
   DEFAULT_TUTOR_PROMPT,
+  LEGACY_TUTOR_PROMPT,
+  PREVIOUS_DEFAULT_TUTOR_PROMPT,
   downloadBlob,
   sanitizeUserFacingError,
   splitBlocksIntoSentences,
@@ -220,14 +224,29 @@ export default function App() {
     }
   }, []);
   const [translationStyle, setTranslationStyle] = useState<TranslationStyle>(() => {
-    if (typeof window === 'undefined') return 'tutor';
+    if (typeof window === 'undefined') return 'faithful';
     const saved = localStorage.getItem('bhashabook-translation-style');
-    return saved === 'faithful' ? 'faithful' : 'tutor';
+    const savedPrompt = localStorage.getItem('bhashabook-tutor-prompt')?.trim();
+    if (
+      !saved ||
+      savedPrompt === LEGACY_TUTOR_PROMPT ||
+      savedPrompt === PREVIOUS_DEFAULT_TUTOR_PROMPT
+    ) {
+      return 'faithful';
+    }
+    return saved === 'tutor' ? 'tutor' : 'faithful';
   });
   const [tutorPrompt, setTutorPrompt] = useState<string>(() => {
     if (typeof window === 'undefined') return DEFAULT_TUTOR_PROMPT;
-    const saved = localStorage.getItem('bhashabook-tutor-prompt');
-    return saved && saved.trim().length > 0 ? saved : DEFAULT_TUTOR_PROMPT;
+    const saved = localStorage.getItem('bhashabook-tutor-prompt')?.trim();
+    if (
+      !saved ||
+      saved === LEGACY_TUTOR_PROMPT ||
+      saved === PREVIOUS_DEFAULT_TUTOR_PROMPT
+    ) {
+      return DEFAULT_TUTOR_PROMPT;
+    }
+    return saved;
   });
   const [preserveTerms, setPreserveTerms] = useState(false);
   const [autoPreloadNext, setAutoPreloadNext] = useState<boolean>(() => {
@@ -662,7 +681,7 @@ export default function App() {
         p1,
       ] = await Promise.all([
         detectChapters(pdf),
-        renderPageToDataUrl(pdf, 1, 1.25, 'image/jpeg', 0.85),
+        extractHighResCoverFromPage1(pdf),
         pdf.getPage(1),
       ]);
       const vp1 = p1.getViewport({ scale: 1.0 });
@@ -682,7 +701,13 @@ export default function App() {
           book.publicationYear || detectedPublicationYear || book.discoveredBook?.year,
         fileName: fileName || book.fileName,
         numPages: pdf.numPages,
-        coverDataUrl: coverRes.dataUrl || book.coverDataUrl,
+        coverDataUrl:
+          book.coverSource === 'official' && book.coverDataUrl
+            ? book.coverDataUrl
+            : coverRes.dataUrl || book.coverDataUrl,
+        coverSource: book.coverSource === 'official' ? 'official' : 'page1',
+        coverWidth: book.coverSource === 'official' ? book.coverWidth : coverRes.width,
+        coverHeight: book.coverSource === 'official' ? book.coverHeight : coverRes.height,
         chapters: chapters.length > 0 ? chapters : book.chapters,
         pdfData: buffer,
         hasLocalPdf: true,
@@ -942,7 +967,7 @@ export default function App() {
             p1,
           ] = await Promise.all([
             detectChapters(pdf),
-            renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
+            extractHighResCoverFromPage1(pdf),
             pdf.getPage(1),
           ]);
           const vp1 = p1.getViewport({ scale: 1.0 });
@@ -958,6 +983,9 @@ export default function App() {
             fileName: 'OBS ADVANCED BOOK 6 x 9 in.docx.pdf',
             numPages: pdf.numPages,
             coverDataUrl: coverRes.dataUrl,
+            coverSource: 'page1',
+            coverWidth: coverRes.width,
+            coverHeight: coverRes.height,
             chapters,
             sourceUrl: PRELOADED_OBS_BOOK_URL,
             addedAt: Date.now(),
@@ -1119,10 +1147,11 @@ export default function App() {
               setTranslatedPage(record);
             }
           } catch (err) {
-            logDevError('app', err, `In-flight translation attach (page ${currentPage})`);
-            if (!cancelled) {
-              setTranslationError(err instanceof Error ? err.message : 'Translation failed.');
+            if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) {
+              return;
             }
+            logDevError('app', err, `In-flight translation attach (page ${currentPage})`);
+            setTranslationError(err instanceof Error ? err.message : 'Translation failed.');
           } finally {
             if (!cancelled) {
               setIsTranslatingPage(false);
@@ -1178,7 +1207,7 @@ export default function App() {
         p1,
       ] = await Promise.all([
         detectChapters(pdf),
-        renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
+        extractHighResCoverFromPage1(pdf),
         pdf.getPage(1),
       ]);
       const vp1 = p1.getViewport({ scale: 1.0 });
@@ -1196,6 +1225,9 @@ export default function App() {
         fileName: file.name,
         numPages: pdf.numPages,
         coverDataUrl: coverRes.dataUrl,
+        coverSource: 'page1',
+        coverWidth: coverRes.width,
+        coverHeight: coverRes.height,
         chapters,
         pdfData: buffer,
         addedAt: Date.now(),
@@ -1516,7 +1548,7 @@ export default function App() {
           p1,
         ] = await Promise.all([
           detectChapters(pdf),
-          renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
+          extractHighResCoverFromPage1(pdf),
           pdf.getPage(1),
         ]);
         const vp1 = p1.getViewport({ scale: 1.0 });
@@ -1543,6 +1575,9 @@ export default function App() {
           fileName,
           numPages: pdf.numPages,
           coverDataUrl: coverRes.dataUrl,
+          coverSource: 'page1',
+          coverWidth: coverRes.width,
+          coverHeight: coverRes.height,
           chapters,
           pdfData: buffer,
           addedAt: now,
@@ -1606,6 +1641,125 @@ export default function App() {
       openStoredBook,
       syncUpdatedBookInState,
     ]
+  );
+
+  // Extract Page 1 of a book's PDF at high resolution as an exact, watermark-free cover
+  const handleExtractPage1Cover = useCallback(
+    async (bookId: string): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const stored = await getBook(bookId);
+        if (!stored) {
+          return { ok: false, message: 'Book record not found.' };
+        }
+
+        let pdfDoc: LoadedPdf | null = null;
+        let shouldCleanup = false;
+
+        if (activeBook?.id === bookId && loadedPdf) {
+          pdfDoc = loadedPdf;
+        } else {
+          const pdfBytes = await getBookPdfData(bookId);
+          if (pdfBytes && pdfBytes.byteLength > 0) {
+            pdfDoc = await loadPdfFromBuffer(pdfBytes);
+            shouldCleanup = true;
+          } else if (stored.sourceUrl) {
+            pdfDoc = await loadPdfFromUrl(stored.sourceUrl);
+            shouldCleanup = true;
+          }
+        }
+
+        if (!pdfDoc) {
+          return {
+            ok: false,
+            message: 'Open or download this book PDF first to extract Page 1 as cover.',
+          };
+        }
+
+        try {
+          const coverRes = await extractHighResCoverFromPage1(pdfDoc);
+          const updated: StoredBook = {
+            ...stored,
+            coverDataUrl: coverRes.dataUrl,
+            coverSource: 'page1',
+            coverWidth: coverRes.width,
+            coverHeight: coverRes.height,
+          };
+          await saveBook(updated);
+          syncUpdatedBookInState(stripBookBinary(updated));
+          return {
+            ok: true,
+            message: `Extracted exact Page 1 cover (${coverRes.width}×${coverRes.height}px).`,
+          };
+        } finally {
+          if (shouldCleanup) {
+            pdfDoc.cleanup().catch(() => {});
+          }
+        }
+      } catch (err) {
+        logDevError('app', err, 'Extract Page 1 Cover');
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Could not extract Page 1 from this PDF.',
+        };
+      }
+    },
+    [activeBook?.id, loadedPdf, syncUpdatedBookInState]
+  );
+
+  // Resolve and save the high-resolution, watermark-free official original publisher cover
+  const handleFindOfficialCover = useCallback(
+    async (bookId: string): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const stored = await getBook(bookId);
+        if (!stored) {
+          return { ok: false, message: 'Book record not found.' };
+        }
+
+        const official = await fetchOfficialBookCover({
+          title: stored.title,
+          author: stored.author,
+          isbn: stored.discoveredBook?.isbn,
+        });
+
+        if (!official) {
+          return {
+            ok: false,
+            message:
+              'No exact high-resolution official cover was found — keeping the existing cover untouched.',
+          };
+        }
+
+        const updated: StoredBook = {
+          ...stored,
+          coverDataUrl: official.dataUrl,
+          coverSource: 'official',
+          coverWidth: official.width,
+          coverHeight: official.height,
+        };
+        await saveBook(updated);
+        syncUpdatedBookInState(stripBookBinary(updated));
+        const resLabel =
+          official.width && official.height ? ` (${official.width}×${official.height}px)` : '';
+        const srcLabel = official.source ? ` via ${official.source}` : '';
+        return {
+          ok: true,
+          message: `Applied official original cover${srcLabel}${resLabel}.`,
+        };
+      } catch (err) {
+        logDevError('app', err, 'Find Official Cover');
+        return {
+          ok: false,
+          message:
+            err instanceof Error
+              ? err.message
+              : 'Could not reach the official cover directory right now.',
+        };
+      }
+    },
+    [syncUpdatedBookInState]
   );
 
   // Toggle Bookmark for the active page (immutable activeBook update, serialized against race conditions)
@@ -1835,6 +1989,8 @@ export default function App() {
         return record;
       })();
 
+      // Prevent unhandledrejection on the shared map entry if the request is aborted
+      task.catch(() => {});
       inFlightTranslationsRef.current.set(key, task);
       setInFlightKeys((prev) => {
         const next = new Set(prev);
@@ -3596,31 +3752,11 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setEngine('ai');
-                    setTranslationStyle('tutor');
-                  }}
-                  title={
-                    aiAvailable
-                      ? 'Expert Translator & Tutor: explains complex concepts in simple conversational Hindi with everyday Indian examples'
-                      : 'Requires GEMINI_API_KEY in Settings > Secrets'
-                  }
-                  className={`inline-flex items-center gap-1 h-7 px-2 sm:px-2.5 rounded-sm text-[11px] sm:text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    engine === 'ai' && translationStyle === 'tutor'
-                      ? 'bg-amber-700 text-white'
-                      : 'text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100'
-                  }`}
-                >
-                  <GraduationCap className="w-3 h-3" />
-                  <span>AI Tutor</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEngine('ai');
                     setTranslationStyle('faithful');
                   }}
                   title={
                     aiAvailable
-                      ? 'Smart AI Faithful: strict sentence-for-sentence translation with diagram notes'
+                      ? 'Expert Translator: immediate, exact translation into the target language without altering meaning or adding commentary'
                       : 'Requires GEMINI_API_KEY in Settings > Secrets'
                   }
                   className={`inline-flex items-center gap-1 h-7 px-2 sm:px-2.5 rounded-sm text-[11px] sm:text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
@@ -3630,7 +3766,27 @@ export default function App() {
                   }`}
                 >
                   <Sparkles className="w-3 h-3" />
-                  <span className="hidden sm:inline">AI Literal</span>
+                  <span>AI Expert</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEngine('ai');
+                    setTranslationStyle('tutor');
+                  }}
+                  title={
+                    aiAvailable
+                      ? 'AI Tutor: conversational translation with simple explanations and everyday examples'
+                      : 'Requires GEMINI_API_KEY in Settings > Secrets'
+                  }
+                  className={`inline-flex items-center gap-1 h-7 px-2 sm:px-2.5 rounded-sm text-[11px] sm:text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    engine === 'ai' && translationStyle === 'tutor'
+                      ? 'bg-amber-700 text-white'
+                      : 'text-stone-600 dark:text-stone-300 hover:text-stone-900 dark:hover:text-stone-100'
+                  }`}
+                >
+                  <GraduationCap className="w-3 h-3" />
+                  <span className="hidden sm:inline">AI Tutor</span>
                 </button>
               </div>
 
@@ -3787,31 +3943,17 @@ export default function App() {
                       </p>
                     </div>
 
-                    {/* AI Translator & Tutor Persona Settings */}
+                    {/* AI Translator Persona Settings */}
                     <div className="pt-2 border-t border-stone-200 dark:border-stone-800 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-medium text-stone-500 dark:text-stone-400">
                           AI Translation Style
                         </span>
                         <span className="text-[10px] text-amber-700 dark:text-amber-400 font-medium">
-                          {translationStyle === 'tutor' ? 'Tutor + Examples' : 'Strict Literal'}
+                          {translationStyle === 'faithful' ? 'Direct · No Commentary' : 'Tutor + Examples'}
                         </span>
                       </div>
                       <div className="grid grid-cols-2 gap-1.5 text-xs font-medium">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEngine('ai');
-                            setTranslationStyle('tutor');
-                          }}
-                          className={`h-8 rounded border transition-colors cursor-pointer ${
-                            translationStyle === 'tutor'
-                              ? 'border-amber-700 bg-amber-700 text-white'
-                              : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
-                          }`}
-                        >
-                          Expert Tutor
-                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -3824,37 +3966,49 @@ export default function App() {
                               : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
                           }`}
                         >
-                          Faithful Literal
+                          Expert Translator
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEngine('ai');
+                            setTranslationStyle('tutor');
+                          }}
+                          className={`h-8 rounded border transition-colors cursor-pointer ${
+                            translationStyle === 'tutor'
+                              ? 'border-amber-700 bg-amber-700 text-white'
+                              : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                          }`}
+                        >
+                          Tutor Mode
                         </button>
                       </div>
-                      {translationStyle === 'tutor' && (
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between">
-                            <label
-                              htmlFor="tutor-prompt-input"
-                              className="text-[11px] text-stone-500 dark:text-stone-400"
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <label
+                            htmlFor="tutor-prompt-input"
+                            className="text-[11px] text-stone-500 dark:text-stone-400"
+                          >
+                            Translator Instruction
+                          </label>
+                          {tutorPrompt.trim() !== DEFAULT_TUTOR_PROMPT && (
+                            <button
+                              type="button"
+                              onClick={() => setTutorPrompt(DEFAULT_TUTOR_PROMPT)}
+                              className="text-[10px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
                             >
-                              Tutor Instruction
-                            </label>
-                            {tutorPrompt.trim() !== DEFAULT_TUTOR_PROMPT && (
-                              <button
-                                type="button"
-                                onClick={() => setTutorPrompt(DEFAULT_TUTOR_PROMPT)}
-                                className="text-[10px] text-amber-700 dark:text-amber-400 hover:underline cursor-pointer"
-                              >
-                                Reset default
-                              </button>
-                            )}
-                          </div>
-                          <textarea
-                            id="tutor-prompt-input"
-                            rows={3}
-                            value={tutorPrompt}
-                            onChange={(e) => setTutorPrompt(e.target.value)}
-                            className="w-full p-2 text-[11px] leading-relaxed rounded border border-stone-300 dark:border-stone-700 bg-[#FAF9F5] dark:bg-[#141312] text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-700"
-                          />
+                              Reset default
+                            </button>
+                          )}
                         </div>
-                      )}
+                        <textarea
+                          id="tutor-prompt-input"
+                          rows={3}
+                          value={tutorPrompt}
+                          onChange={(e) => setTutorPrompt(e.target.value)}
+                          className="w-full p-2 text-[11px] leading-relaxed rounded border border-stone-300 dark:border-stone-700 bg-[#FAF9F5] dark:bg-[#141312] text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-700"
+                        />
+                      </div>
                       {activeBook && loadedPdf && (
                         <button
                           type="button"
@@ -4159,6 +4313,8 @@ export default function App() {
             onToggleBookBookmark={handleToggleBookSavedBookmark}
             onUploadPdf={handleUploadPdf}
             onDeleteBook={handleDeleteBook}
+            onExtractPage1Cover={handleExtractPage1Cover}
+            onFindOfficialCover={handleFindOfficialCover}
             onGoToDiscover={handleGoToDiscover}
             isUploading={isUploading}
           />
@@ -4186,6 +4342,8 @@ export default function App() {
             onCancelBatch={handleCancelBatch}
             onPreparePrintPages={handlePreparePrintPages}
             onTranslateChapter={handleTranslateChapter}
+            onExtractPage1Cover={handleExtractPage1Cover}
+            onFindOfficialCover={handleFindOfficialCover}
             onGoToReader={handleGoToReader}
           />
         ) : !activeBook ? (

@@ -10,8 +10,14 @@ import type {
 } from '../types';
 import { makeTranslationKey } from './storage';
 
-export const DEFAULT_TUTOR_PROMPT =
+export const LEGACY_TUTOR_PROMPT =
   'Act as an expert translator and tutor. Translate and explain the content in simple, conversational Hindi, breaking down complex concepts with everyday examples familiar to an Indian audience.';
+
+export const PREVIOUS_DEFAULT_TUTOR_PROMPT =
+  'You are an expert translator. Immediately translate any text provided into [Target Language]. Do not alter the meaning or add commentary, just output the translation.';
+
+export const DEFAULT_TUTOR_PROMPT =
+  'Act as a high-speed, lightweight audiobook assistant. Translate any input into [Target Language] accurately while ignoring conversational filler, greetings, or commentary. Output only the clean translation.';
 
 export interface SafeJsonResult<T> {
   ok: boolean;
@@ -406,7 +412,7 @@ export async function translatePageBlocks(
     parsedPage,
     targetLang,
     engine,
-    translationStyle = 'tutor',
+    translationStyle = 'faithful',
     tutorPrompt,
     preserveTerms,
     customTerms,

@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { getLanguageOption, LANGUAGES } from '../lib/languages';
+import { downloadCoverImageFile } from '../lib/bookCoverClient';
 import type { LoadedPdf } from '../lib/pdfEngine';
 import {
   buildTranslatedScriptBlob,
@@ -101,6 +102,8 @@ interface ExportViewProps {
   onCancelBatch: () => void;
   onPreparePrintPages: (pages: TranslatedPageRecord[], includeCover: boolean) => void;
   onTranslateChapter: (chapter: ChapterItem) => void;
+  onExtractPage1Cover?: (bookId: string) => Promise<{ ok: boolean; message: string }>;
+  onFindOfficialCover?: (bookId: string) => Promise<{ ok: boolean; message: string }>;
   onGoToReader: () => void;
 }
 
@@ -127,9 +130,18 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
   onCancelBatch,
   onPreparePrintPages,
   onTranslateChapter,
+  onExtractPage1Cover,
+  onFindOfficialCover,
   onGoToReader,
 }) => {
   const [exportMode, setExportMode] = useState<ExportMode>('translated');
+  const [coverActionBusy, setCoverActionBusy] = useState<'page1' | 'official' | 'download' | null>(
+    null
+  );
+  const [coverActionFeedback, setCoverActionFeedback] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
 
   // Translated Export State
   const [scope, setScope] = useState<ExportScope>('all_translated');
@@ -623,14 +635,25 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
         {/* Left: Cover Page Preview & Coverage Summary */}
         <div className="lg:col-span-4 space-y-4">
           <div className="rounded-lg border border-stone-200 dark:border-stone-800 bg-white dark:bg-[#191816] p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
-              Page 1 Cover Preview
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400">
+                {book.coverSource === 'official' ? 'Official Original Cover' : 'Page 1 Cover Preview'}
+              </p>
+              {book.coverWidth && book.coverHeight ? (
+                <span className="font-mono-num text-[11px] text-stone-400 dark:text-stone-500">
+                  {book.coverWidth}×{book.coverHeight}px
+                </span>
+              ) : null}
+            </div>
             <div className="mt-3 aspect-[6/9] max-h-80 mx-auto rounded-sm overflow-hidden bg-[#F1EFEA] dark:bg-[#121110] border border-stone-200 dark:border-stone-700 flex items-center justify-center">
               {book.coverDataUrl ? (
                 <img
                   src={book.coverDataUrl}
-                  alt="Original book cover"
+                  alt={
+                    book.coverSource === 'official'
+                      ? `${book.title} official original cover`
+                      : `${book.title} Page 1 cover`
+                  }
                   className={`w-full h-full object-contain transition-opacity ${
                     coverActive ? 'opacity-100' : 'opacity-30 grayscale'
                   }`}
@@ -639,6 +662,111 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
                 <span className="text-xs text-stone-400">No cover preview</span>
               )}
             </div>
+
+            {(onExtractPage1Cover || onFindOfficialCover || book.coverDataUrl) && (
+              <div className="mt-3 space-y-2">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {onExtractPage1Cover && (
+                    <button
+                      type="button"
+                      disabled={coverActionBusy !== null}
+                      onClick={async () => {
+                        setCoverActionBusy('page1');
+                        setCoverActionFeedback(null);
+                        const res = await onExtractPage1Cover(book.id);
+                        setCoverActionFeedback(res);
+                        setCoverActionBusy(null);
+                      }}
+                      title="Extract Page 1 of the PDF at high resolution as the exact book cover"
+                      className={`h-8 px-2.5 rounded border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                        book.coverSource !== 'official'
+                          ? 'border-amber-700/70 bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-300'
+                          : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                      }`}
+                    >
+                      {coverActionBusy === 'page1' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">Extract Page 1</span>
+                    </button>
+                  )}
+                  {onFindOfficialCover && (
+                    <button
+                      type="button"
+                      disabled={coverActionBusy !== null}
+                      onClick={async () => {
+                        setCoverActionBusy('official');
+                        setCoverActionFeedback(null);
+                        const res = await onFindOfficialCover(book.id);
+                        setCoverActionFeedback(res);
+                        setCoverActionBusy(null);
+                      }}
+                      title="Find the official high-resolution original publisher cover without watermarks"
+                      className={`h-8 px-2.5 rounded border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50 ${
+                        book.coverSource === 'official'
+                          ? 'border-amber-700/70 bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-300'
+                          : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
+                      }`}
+                    >
+                      {coverActionBusy === 'official' ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      ) : (
+                        <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span className="truncate">Official Cover</span>
+                    </button>
+                  )}
+                </div>
+
+                {book.coverDataUrl && (
+                  <button
+                    type="button"
+                    disabled={coverActionBusy !== null}
+                    onClick={async () => {
+                      setCoverActionBusy('download');
+                      setCoverActionFeedback(null);
+                      try {
+                        await downloadCoverImageFile(book.coverDataUrl, book.title);
+                        setCoverActionFeedback({
+                          ok: true,
+                          message: 'Downloaded high-resolution cover image.',
+                        });
+                      } catch (err) {
+                        setCoverActionFeedback({
+                          ok: false,
+                          message:
+                            err instanceof Error ? err.message : 'Could not download cover image.',
+                        });
+                      } finally {
+                        setCoverActionBusy(null);
+                      }
+                    }}
+                    className="w-full h-8 px-3 rounded border border-stone-300 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {coverActionBusy === 'download' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>Download High-Res Cover</span>
+                  </button>
+                )}
+
+                {coverActionFeedback && (
+                  <p
+                    className={`text-[11px] leading-snug ${
+                      coverActionFeedback.ok
+                        ? 'text-emerald-800 dark:text-emerald-400'
+                        : 'text-amber-800 dark:text-amber-400'
+                    }`}
+                  >
+                    {coverActionFeedback.message}
+                  </p>
+                )}
+              </div>
+            )}
 
             {(book.author || book.publicationDate || book.publicationYear) && (
               <div className="mt-3 pt-3 border-t border-stone-200/80 dark:border-stone-800/80 space-y-1 text-xs text-stone-600 dark:text-stone-400">

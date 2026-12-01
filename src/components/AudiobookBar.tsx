@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AudioLines,
@@ -187,6 +187,147 @@ interface AudiobookBarProps {
 }
 
 const EMPTY_WORD_COUNTS: Record<number, number> = {};
+
+interface SystemVoiceEntry {
+  id: string;
+  voice: SpeechSynthesisVoice;
+  matchesLang: boolean;
+}
+
+interface SystemVoiceSelectProps {
+  selectedVoiceId: string;
+  engineMode: SpeechEngineMode;
+  speechLang: string;
+  langName: string;
+  sortedVoicesCount: number;
+  matchingVoices: SystemVoiceEntry[];
+  otherVoices: SystemVoiceEntry[];
+  voicesLoaded: boolean;
+  onRefreshVoices: () => void;
+  onChangeVoice: (voiceId: string) => void;
+  onPreviewVoice: () => void;
+}
+
+/**
+ * Isolated memoized System Voice selector:
+ * Prevents 150–400 OS SpeechSynthesisVoice <option> nodes from being reconciled
+ * on every playback progress tick or timeline update, and lazily mounts the
+ * large "Other System Voices" list only when the user interacts with the dropdown.
+ */
+const SystemVoiceSelect = React.memo<SystemVoiceSelectProps>(
+  ({
+    selectedVoiceId,
+    engineMode,
+    speechLang,
+    langName,
+    sortedVoicesCount,
+    matchingVoices,
+    otherVoices,
+    voicesLoaded,
+    onRefreshVoices,
+    onChangeVoice,
+    onPreviewVoice,
+  }) => {
+    const [showAllVoices, setShowAllVoices] = useState(false);
+
+    const handleInteract = useCallback(() => {
+      if (!showAllVoices) {
+        setShowAllVoices(true);
+      }
+      onRefreshVoices();
+    }, [showAllVoices, onRefreshVoices]);
+
+    // If the active selected voice lives in otherVoices, keep that single option mounted
+    // even before the user expands the full 200+ list so the <select> displays its label cleanly.
+    const selectedOtherVoice = useMemo(() => {
+      if (showAllVoices || !selectedVoiceId) return null;
+      return otherVoices.find((entry) => entry.id === selectedVoiceId) ?? null;
+    }, [showAllVoices, selectedVoiceId, otherVoices]);
+
+    return (
+      <div className="inline-flex items-center gap-1 shrink-0">
+        <label
+          title={
+            sortedVoicesCount > 0
+              ? `Choose a preferred Web Speech API system voice (${sortedVoicesCount} installed)`
+              : 'Fetching system voices from Web Speech API'
+          }
+          className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 whitespace-nowrap"
+        >
+          <Mic
+            className={`w-3.5 h-3.5 shrink-0 ${
+              engineMode === 'device'
+                ? 'text-amber-700 dark:text-amber-500'
+                : 'text-stone-400 dark:text-stone-500'
+            }`}
+          />
+          <select
+            aria-label="System narrator voice (Web Speech API)"
+            value={selectedVoiceId}
+            onFocus={handleInteract}
+            onMouseDown={handleInteract}
+            onPointerDown={handleInteract}
+            onChange={(e) => onChangeVoice(e.target.value)}
+            className={`max-w-[165px] sm:max-w-[205px] h-7 px-2 rounded border text-xs truncate focus:outline-none focus:border-amber-700 dark:focus:border-amber-500 cursor-pointer transition-colors ${
+              engineMode === 'device'
+                ? 'border-amber-700/60 dark:border-amber-500/60 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-900 dark:text-stone-100 font-medium'
+                : 'border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-700 dark:text-stone-300'
+            }`}
+          >
+            {sortedVoicesCount === 0 ? (
+              <option value="">
+                {voicesLoaded ? `System Default (${speechLang})` : 'Loading system voices…'}
+              </option>
+            ) : (
+              <>
+                <option value="">Auto System ({speechLang})</option>
+                {matchingVoices.length > 0 && (
+                  <optgroup label={`${langName} Voices (${matchingVoices.length})`}>
+                    {matchingVoices.map(({ id, voice }) => (
+                      <option key={id} value={id}>
+                        {voice.name} ({voice.lang})
+                        {voice.localService ? ' · Local' : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {showAllVoices && otherVoices.length > 0 ? (
+                  <optgroup label={`Other System Voices (${otherVoices.length})`}>
+                    {otherVoices.map(({ id, voice }) => (
+                      <option key={id} value={id}>
+                        {voice.name} ({voice.lang})
+                        {voice.localService ? ' · Local' : ''}
+                      </option>
+                    ))}
+                  </optgroup>
+                ) : selectedOtherVoice ? (
+                  <optgroup label="Selected Voice">
+                    <option key={selectedOtherVoice.id} value={selectedOtherVoice.id}>
+                      {selectedOtherVoice.voice.name} ({selectedOtherVoice.voice.lang})
+                      {selectedOtherVoice.voice.localService ? ' · Local' : ''}
+                    </option>
+                  </optgroup>
+                ) : null}
+              </>
+            )}
+          </select>
+        </label>
+
+        {engineMode === 'device' && sortedVoicesCount > 0 && (
+          <button
+            type="button"
+            onClick={onPreviewVoice}
+            title="Preview selected system voice"
+            aria-label="Preview selected system voice"
+            className="h-7 px-2 rounded border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-[11px] font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer whitespace-nowrap"
+          >
+            Test
+          </button>
+        )}
+      </div>
+    );
+  }
+);
 
 const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
   bookId = '',
@@ -561,41 +702,64 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     return pitchShifterRef.current;
   };
 
-  // Reliably fetch available Web Speech API system voice profiles (handles async browser voice loading)
-  const refreshSystemVoices = () => {
-    if (!speechSupported) return;
+  const lastVoicesSigRef = useRef<string>('');
+
+  // Reliably fetch available Web Speech API system voice profiles (deduplicated to avoid redundant sorts/renders)
+  const refreshSystemVoices = useCallback((): boolean => {
+    if (!speechSupported) return false;
     try {
       const list = window.speechSynthesis.getVoices();
       if (list.length > 0) {
-        setVoices([...list]);
-        setVoicesLoaded(true);
+        const mid = list[Math.floor(list.length / 2)];
+        const last = list[list.length - 1];
+        const sig = `${list.length}|${list[0]?.voiceURI || list[0]?.name || ''}|${mid?.voiceURI || mid?.name || ''}|${last?.voiceURI || last?.name || ''}`;
+        if (sig !== lastVoicesSigRef.current) {
+          lastVoicesSigRef.current = sig;
+          setVoices([...list]);
+          setVoicesLoaded(true);
+        }
+        return true;
       }
     } catch {
       // ignore Web Speech API errors
     }
-  };
+    return false;
+  }, [speechSupported]);
 
   useEffect(() => {
     if (!speechSupported) return;
-    refreshSystemVoices();
+    let timers: number[] = [];
+    const clearFallbackTimers = () => {
+      if (timers.length === 0) return;
+      timers.forEach((id) => window.clearTimeout(id));
+      timers = [];
+    };
+
+    const loadedImmediately = refreshSystemVoices();
 
     const handleVoicesChanged = () => {
-      refreshSystemVoices();
+      if (refreshSystemVoices()) {
+        clearFallbackTimers();
+      }
     };
     window.speechSynthesis.addEventListener?.('voiceschanged', handleVoicesChanged);
 
     // Some Chromium/WebKit builds populate getVoices() slightly after mount without firing voiceschanged
-    const timers = [150, 600, 1500].map((delay) =>
-      window.setTimeout(() => {
-        refreshSystemVoices();
-      }, delay)
-    );
+    if (!loadedImmediately) {
+      timers = [200, 750, 1800].map((delay) =>
+        window.setTimeout(() => {
+          if (refreshSystemVoices()) {
+            clearFallbackTimers();
+          }
+        }, delay)
+      );
+    }
 
     return () => {
       window.speechSynthesis.removeEventListener?.('voiceschanged', handleVoicesChanged);
-      timers.forEach((id) => window.clearTimeout(id));
+      clearFallbackTimers();
     };
-  }, [speechSupported]);
+  }, [speechSupported, refreshSystemVoices]);
 
   // Deduplicate, assign stable IDs, and group Web Speech API system voices by active language
   const { sortedVoices, matchingVoices, otherVoices } = useMemo(() => {
@@ -1132,16 +1296,23 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     if (existing) {
       return {
         ...existing,
-        model: existing.source === 'ai' ? liveNeuralModel || 'gemini-3.8-flash-tts' : 'free-mp3-fallback',
+        model: existing.source === 'ai' ? liveNeuralModel || 'gemini-3.8-flash-lite-tts' : 'free-mp3-fallback',
       };
+    }
+
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
     }
 
     const pending = inFlightFetchRef.current.get(cacheKey);
     if (pending) {
       const resolved = await pending;
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       return {
         ...resolved,
-        model: resolved.source === 'ai' ? liveNeuralModel || 'gemini-3.8-flash-tts' : 'free-mp3-fallback',
+        model: resolved.source === 'ai' ? liveNeuralModel || 'gemini-3.8-flash-lite-tts' : 'free-mp3-fallback',
       };
     }
 
@@ -1152,7 +1323,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         return {
           url: URL.createObjectURL(cached.blob),
           source: cached.source,
-          model: cached.source === 'ai' ? 'gemini-3.8-flash-tts' : 'free-mp3-fallback',
+          model: cached.source === 'ai' ? 'gemini-3.8-flash-lite-tts' : 'free-mp3-fallback',
         };
       }
 
@@ -1230,10 +1401,11 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         throw err;
       });
 
-    inFlightFetchRef.current.set(
-      cacheKey,
-      promise.then(({ url, source }) => ({ url, source }))
-    );
+    const shared = promise.then(({ url, source }) => ({ url, source }));
+    // Attach a no-op rejection handler to the cached derived promise so aborting
+    // playback never triggers an unhandledrejection (`DOMException: Aborted`).
+    shared.catch(() => {});
+    inFlightFetchRef.current.set(cacheKey, shared);
     return promise;
   };
 
@@ -1465,9 +1637,9 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
       setIsLoadingSentence(true);
       getKeepAlive().ensureRunning();
 
-      // Prefetch up to 4 upcoming sentences into persistent offline Cache Storage while online
+      // Lightweight prefetch of up to 2 upcoming sentences so active sentence bandwidth stays fast
       if (isCurrentlyOnline()) {
-        for (let ahead = 1; ahead <= 4; ahead++) {
+        for (let ahead = 1; ahead <= 2; ahead++) {
           const nextSpan = currentList[idx + ahead];
           if (!nextSpan) break;
           const nextKind = detectSentenceProsody(
@@ -1525,10 +1697,19 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         await shifter?.resume();
 
         setSentenceProgress(0);
+        let lastProgressEmitAt = 0;
+        let lastProgressBucket = -1;
         audio.ontimeupdate = () => {
           if (playSessionRef.current !== session) return;
           if (Number.isFinite(audio.duration) && audio.duration > 0) {
-            setSentenceProgress(Math.min(1, Math.max(0, audio.currentTime / audio.duration)));
+            const raw = Math.min(1, Math.max(0, audio.currentTime / audio.duration));
+            const bucket = raw >= 0.98 ? 50 : Math.round(raw * 50);
+            const now = performance.now();
+            if (bucket !== lastProgressBucket && (now - lastProgressEmitAt >= 260 || bucket === 50)) {
+              lastProgressBucket = bucket;
+              lastProgressEmitAt = now;
+              setSentenceProgress(bucket / 50);
+            }
           }
         };
 
@@ -2265,6 +2446,20 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     }
   };
 
+  // Referentially stable wrappers so React.memo(SystemVoiceSelect) never re-renders unnecessarily
+  const handleSystemVoiceChangeRef = useRef(handleSystemVoiceChange);
+  handleSystemVoiceChangeRef.current = handleSystemVoiceChange;
+  const handlePreviewSystemVoiceRef = useRef(handlePreviewSystemVoice);
+  handlePreviewSystemVoiceRef.current = handlePreviewSystemVoice;
+
+  const onSystemVoiceChangeStable = useCallback((nextVoiceId: string) => {
+    handleSystemVoiceChangeRef.current(nextVoiceId);
+  }, []);
+
+  const onPreviewSystemVoiceStable = useCallback(() => {
+    handlePreviewSystemVoiceRef.current();
+  }, []);
+
   const handleDownloadAudio = async () => {
     const useOriginal = narrationSource === 'original' || !translatedPage;
     const narrationText = useOriginal
@@ -2326,15 +2521,31 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     Math.abs(pitch - activeVoiceProfile.defaultPitch) > 0.01 ||
     Math.abs(volume - activeVoiceProfile.defaultVolume) > 0.01;
 
-  // Build speed-adjusted chapter audio timeline for remaining duration & interactive seek slider
-  const chapterTimeline = useMemo(() => {
+  // Build speed-adjusted chapter timeline structure once per page/chapter/rate change
+  // (decoupled from activeSentenceIndex & sentenceProgress so playback ticks cost <0.01ms)
+  const chapterTimelineBase = useMemo(() => {
     const startPage = currentChapter ? Math.max(1, currentChapter.startPage) : pageNumber;
     const endPage = currentChapter
       ? Math.min(numPages, Math.max(startPage, currentChapter.endPage))
       : pageNumber;
 
+    const speedDivisor = Math.max(0.5, rate);
     const sentenceBaseDurations = sentences.map((s) => estimateSentenceBaseSeconds(s.text));
-    const currentPageFromSentences = sentenceBaseDurations.reduce((acc, d) => acc + d, 0);
+    const sentenceDurationsSec = new Array<number>(sentenceBaseDurations.length);
+    const sentenceStartsSec = new Array<number>(sentenceBaseDurations.length);
+    const sentenceIndexMap = new Map<number, number>();
+
+    let currentPageFromSentences = 0;
+    let accumSentenceSec = 0;
+    for (let i = 0; i < sentenceBaseDurations.length; i++) {
+      const baseDur = sentenceBaseDurations[i];
+      currentPageFromSentences += baseDur;
+      const scaledDur = baseDur / speedDivisor;
+      sentenceStartsSec[i] = accumSentenceSec;
+      sentenceDurationsSec[i] = scaledDur;
+      accumSentenceSec += scaledDur;
+      sentenceIndexMap.set(sentences[i].globalIndex, i);
+    }
 
     const parsedWordCount = parsedPage
       ? parsedPage.blocks.reduce(
@@ -2363,7 +2574,6 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         ? knownDurations.reduce((a, b) => a + b, 0) / knownDurations.length
         : 55;
 
-    const speedDivisor = Math.max(0.5, rate);
     const pages: Array<{ pageNumber: number; startSec: number; durationSec: number }> = [];
     let cursorSec = 0;
 
@@ -2380,39 +2590,18 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     }
 
     const totalSec = Math.max(1, cursorSec);
-    const currentPageSeg = pages.find((seg) => seg.pageNumber === pageNumber) ?? pages[0];
-
-    let currentPageElapsedSec = 0;
-    if (sentences.length > 0 && activeSentenceIndex !== null) {
-      const idxInList = sentences.findIndex((s) => s.globalIndex === activeSentenceIndex);
-      if (idxInList >= 0) {
-        let baseElapsed = 0;
-        for (let i = 0; i < idxInList; i++) {
-          baseElapsed += sentenceBaseDurations[i];
-        }
-        baseElapsed += sentenceBaseDurations[idxInList] * Math.min(1, Math.max(0, sentenceProgress));
-        currentPageElapsedSec = Math.min(
-          currentPageSeg.durationSec,
-          baseElapsed / speedDivisor
-        );
-      }
-    }
-
-    const elapsedSec = Math.min(
-      totalSec,
-      Math.max(0, (currentPageSeg?.startSec ?? 0) + currentPageElapsedSec)
-    );
-    const remainingSec = Math.max(0, totalSec - elapsedSec);
+    const currentPageSeg = pages.find((seg) => seg.pageNumber === pageNumber) ?? pages[0] ?? null;
 
     return {
       startPage,
       endPage,
       chapterLabel: currentChapter?.title || `Page ${pageNumber}`,
       pages,
-      sentenceDurationsSec: sentenceBaseDurations.map((d) => d / speedDivisor),
+      currentPageSeg,
+      sentenceDurationsSec,
+      sentenceStartsSec,
+      sentenceIndexMap,
       totalSec,
-      elapsedSec,
-      remainingSec,
     };
   }, [
     currentChapter,
@@ -2422,9 +2611,35 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     parsedPage,
     chapterPageWordCounts,
     rate,
-    activeSentenceIndex,
-    sentenceProgress,
   ]);
+
+  // O(1) elapsed/remaining calculation on sentence progress ticks
+  const chapterTimeline = useMemo(() => {
+    let currentPageElapsedSec = 0;
+    const currentPageSeg = chapterTimelineBase.currentPageSeg;
+    if (currentPageSeg && activeSentenceIndex !== null) {
+      const idxInList = chapterTimelineBase.sentenceIndexMap.get(activeSentenceIndex);
+      if (idxInList !== undefined) {
+        const scaledElapsed =
+          chapterTimelineBase.sentenceStartsSec[idxInList] +
+          chapterTimelineBase.sentenceDurationsSec[idxInList] *
+            Math.min(1, Math.max(0, sentenceProgress));
+        currentPageElapsedSec = Math.min(currentPageSeg.durationSec, scaledElapsed);
+      }
+    }
+
+    const elapsedSec = Math.min(
+      chapterTimelineBase.totalSec,
+      Math.max(0, (currentPageSeg?.startSec ?? 0) + currentPageElapsedSec)
+    );
+    const remainingSec = Math.max(0, chapterTimelineBase.totalSec - elapsedSec);
+
+    return {
+      ...chapterTimelineBase,
+      elapsedSec,
+      remainingSec,
+    };
+  }, [chapterTimelineBase, activeSentenceIndex, sentenceProgress]);
 
   const commitSeek = (targetSec: number) => {
     const clampedSec = Math.max(0, Math.min(chapterTimeline.totalSec, targetSec));
@@ -2545,25 +2760,25 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     100,
     Math.max(0, (displayedElapsedSec / Math.max(1, chapterTimeline.totalSec)) * 100)
   );
-  const activePageSeg = chapterTimeline.pages.find((p) => p.pageNumber === pageNumber) ?? null;
+  const activePageSeg = chapterTimelineBase.currentPageSeg;
   const previewSec = scrubSec !== null ? scrubSec : hoverSec;
   const previewInfo = previewSec !== null ? resolveTimelinePoint(previewSec) : null;
   const scrubTargetPage = previewInfo?.pageNumber ?? null;
 
-  // Sentence tick positions for single-page timelines (keeps the visual rhythm scannable without clutter)
+  // Sentence tick positions for single-page timelines (only recomputes on page/rate change)
   const sentenceTickPercents = useMemo(() => {
-    if (chapterTimeline.pages.length !== 1) return [];
-    const count = chapterTimeline.sentenceDurationsSec.length;
+    if (chapterTimelineBase.pages.length !== 1) return [];
+    const count = chapterTimelineBase.sentenceDurationsSec.length;
     if (count < 2 || count > 36) return [];
-    const total = Math.max(1, chapterTimeline.totalSec);
+    const total = Math.max(1, chapterTimelineBase.totalSec);
     const ticks: number[] = [];
     let accum = 0;
     for (let i = 0; i < count - 1; i++) {
-      accum += chapterTimeline.sentenceDurationsSec[i];
+      accum += chapterTimelineBase.sentenceDurationsSec[i];
       ticks.push((accum / total) * 100);
     }
     return ticks;
-  }, [chapterTimeline]);
+  }, [chapterTimelineBase]);
 
   const sleepDisplay =
     sleepSecondsLeft > 0
@@ -2739,7 +2954,8 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
                 setScrubSec(nextSec);
                 scrubSecRef.current = nextSec;
               } else {
-                setHoverSec(nextSec);
+                const quantizedSec = Math.round(nextSec);
+                setHoverSec((prev) => (prev === quantizedSec ? prev : quantizedSec));
               }
             }}
             onPointerUp={(e) => {
@@ -3579,84 +3795,21 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
             </button>
           </div>
 
-          {/* Web Speech API System Voice Profile Selector (always accessible when browser supports speechSynthesis) */}
+          {/* Web Speech API System Voice Profile Selector (isolated & memoized to keep AudiobookBar renders <3ms) */}
           {speechSupported && (
-            <div className="inline-flex items-center gap-1 shrink-0">
-              <label
-                title={
-                  sortedVoices.length > 0
-                    ? `Choose a preferred Web Speech API system voice (${sortedVoices.length} installed)`
-                    : 'Fetching system voices from Web Speech API'
-                }
-                className="inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 whitespace-nowrap"
-              >
-                <Mic
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    engineMode === 'device'
-                      ? 'text-amber-700 dark:text-amber-500'
-                      : 'text-stone-400 dark:text-stone-500'
-                  }`}
-                />
-                <select
-                  aria-label="System narrator voice (Web Speech API)"
-                  value={selectedVoiceId}
-                  onFocus={refreshSystemVoices}
-                  onMouseDown={refreshSystemVoices}
-                  onChange={(e) => handleSystemVoiceChange(e.target.value)}
-                  className={`max-w-[165px] sm:max-w-[205px] h-7 px-2 rounded border text-xs truncate focus:outline-none focus:border-amber-700 dark:focus:border-amber-500 cursor-pointer transition-colors ${
-                    engineMode === 'device'
-                      ? 'border-amber-700/60 dark:border-amber-500/60 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-900 dark:text-stone-100 font-medium'
-                      : 'border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-700 dark:text-stone-300'
-                  }`}
-                >
-                  {sortedVoices.length === 0 ? (
-                    <option value="">
-                      {voicesLoaded
-                        ? `System Default (${langOption.speechLang})`
-                        : 'Loading system voices…'}
-                    </option>
-                  ) : (
-                    <>
-                      <option value="">
-                        Auto System ({langOption.speechLang})
-                      </option>
-                      {matchingVoices.length > 0 && (
-                        <optgroup label={`${langOption.name} Voices (${matchingVoices.length})`}>
-                          {matchingVoices.map(({ id, voice }) => (
-                            <option key={id} value={id}>
-                              {voice.name} ({voice.lang})
-                              {voice.localService ? ' · Local' : ''}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {otherVoices.length > 0 && (
-                        <optgroup label={`Other System Voices (${otherVoices.length})`}>
-                          {otherVoices.map(({ id, voice }) => (
-                            <option key={id} value={id}>
-                              {voice.name} ({voice.lang})
-                              {voice.localService ? ' · Local' : ''}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </>
-                  )}
-                </select>
-              </label>
-
-              {engineMode === 'device' && sortedVoices.length > 0 && (
-                <button
-                  type="button"
-                  onClick={handlePreviewSystemVoice}
-                  title="Preview selected system voice"
-                  aria-label="Preview selected system voice"
-                  className="h-7 px-2 rounded border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-[11px] font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer whitespace-nowrap"
-                >
-                  Test
-                </button>
-              )}
-            </div>
+            <SystemVoiceSelect
+              selectedVoiceId={selectedVoiceId}
+              engineMode={engineMode}
+              speechLang={langOption.speechLang}
+              langName={langOption.name}
+              sortedVoicesCount={sortedVoices.length}
+              matchingVoices={matchingVoices}
+              otherVoices={otherVoices}
+              voicesLoaded={voicesLoaded}
+              onRefreshVoices={refreshSystemVoices}
+              onChangeVoice={onSystemVoiceChangeStable}
+              onPreviewVoice={onPreviewSystemVoiceStable}
+            />
           )}
 
           {/* Original EN vs Translated Narration Source */}

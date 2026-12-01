@@ -171,6 +171,9 @@ export interface StoredBook {
   fileName: string;
   numPages: number;
   coverDataUrl: string;
+  coverSource?: 'page1' | 'official';
+  coverWidth?: number;
+  coverHeight?: number;
   chapters: ChapterItem[];
   sourceUrl?: string;
   pdfData?: ArrayBuffer;
