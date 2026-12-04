@@ -58,6 +58,26 @@ export function initOfflineServiceWorker(): void {
     return;
   }
 
+  let isEmbeddedPreview = false;
+  try {
+    isEmbeddedPreview = window.self !== window.top;
+  } catch {
+    isEmbeddedPreview = true;
+  }
+
+  // Inside cross-origin preview iframes (like AI Studio Preview), Service Workers
+  // intercepting navigation/module requests can serve stale or partitioned responses
+  // and blank out the preview. Unregister any stale worker and run direct network/IDB.
+  if (isEmbeddedPreview) {
+    swInitialized = true;
+    emitSwStatus('unsupported');
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    return;
+  }
+
   swInitialized = true;
   emitSwStatus('registering');
 

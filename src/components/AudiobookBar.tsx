@@ -160,7 +160,6 @@ interface AudiobookBarProps {
   isOnline?: boolean;
   pageNumber: number;
   numPages: number;
-  autoPlayOnPageSwitch?: boolean;
   currentChapter?: ChapterItem | null;
   chapterPageWordCounts?: Record<number, number>;
   targetLang: LanguageCode;
@@ -268,7 +267,7 @@ const SystemVoiceSelect = React.memo<SystemVoiceSelectProps>(
             onMouseDown={handleInteract}
             onPointerDown={handleInteract}
             onChange={(e) => onChangeVoice(e.target.value)}
-            className={`max-w-[165px] sm:max-w-[205px] h-7 px-2 rounded border text-xs truncate focus:outline-none focus:border-amber-700 dark:focus:border-amber-500 cursor-pointer transition-colors ${
+            className={`max-w-[165px] sm:max-w-[205px] h-9 px-2.5 rounded-lg border text-xs truncate focus:outline-none focus:border-amber-700 dark:focus:border-amber-500 cursor-pointer transition-colors ${
               engineMode === 'device'
                 ? 'border-amber-700/60 dark:border-amber-500/60 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-900 dark:text-stone-100 font-medium'
                 : 'border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-700 dark:text-stone-300'
@@ -319,7 +318,7 @@ const SystemVoiceSelect = React.memo<SystemVoiceSelectProps>(
             onClick={onPreviewVoice}
             title="Preview selected system voice"
             aria-label="Preview selected system voice"
-            className="h-7 px-2 rounded border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-[11px] font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer whitespace-nowrap"
+            className="h-9 px-2.5 rounded-lg border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer whitespace-nowrap"
           >
             Test
           </button>
@@ -337,7 +336,6 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
   isOnline = true,
   pageNumber,
   numPages,
-  autoPlayOnPageSwitch = false,
   currentChapter = null,
   chapterPageWordCounts = EMPTY_WORD_COUNTS,
   targetLang,
@@ -486,11 +484,6 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
   const playSessionRef = useRef(0);
   const pausedInPlaceRef = useRef(false);
   const pendingAutoContinueRef = useRef(false);
-  const prevPageForAutoPlayRef = useRef<{ bookId: string; pageNumber: number }>({
-    bookId,
-    pageNumber,
-  });
-  const pendingPageSwitchAutoPlayRef = useRef<string | null>(null);
   const pendingChapterPlayRef = useRef<{
     targetPage: number;
     endPage: number;
@@ -983,79 +976,6 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     scrubSecRef.current = null;
   }, [pageNumber, targetLang, narrationSource]);
 
-  // Arm automatic playback when the user switches to a new page while Auto-Play is enabled
-  useEffect(() => {
-    const prev = prevPageForAutoPlayRef.current;
-    if (prev.bookId !== bookId) {
-      prevPageForAutoPlayRef.current = { bookId, pageNumber };
-      pendingPageSwitchAutoPlayRef.current = null;
-      return;
-    }
-    if (prev.pageNumber !== pageNumber) {
-      prevPageForAutoPlayRef.current = { bookId, pageNumber };
-      pendingPageSwitchAutoPlayRef.current = autoPlayOnPageSwitch
-        ? `${bookId}::${pageNumber}::${targetLang}`
-        : null;
-    }
-  }, [bookId, pageNumber, targetLang, autoPlayOnPageSwitch]);
-
-  // Clear pending page-switch auto-play whenever Auto-Play is switched off
-  useEffect(() => {
-    if (!autoPlayOnPageSwitch) {
-      pendingPageSwitchAutoPlayRef.current = null;
-    }
-  }, [autoPlayOnPageSwitch]);
-
-  // Trigger audiobook playback once the newly switched translated page finishes loading
-  useEffect(() => {
-    if (!autoPlayOnPageSwitch) return;
-    const expectedKey = `${bookId}::${pageNumber}::${targetLang}`;
-    if (pendingPageSwitchAutoPlayRef.current !== expectedKey) return;
-    if (isTranslatingPage) return;
-
-    // Defer to explicit playback flows (auto-advance, timeline seek, sentence resume, chapter play)
-    if (
-      pendingAutoContinueRef.current ||
-      pendingSeekRef.current ||
-      pendingSentenceStartRef.current ||
-      pendingChapterPlayRef.current
-    ) {
-      pendingPageSwitchAutoPlayRef.current = null;
-      return;
-    }
-
-    if (isSpeakingRef.current) {
-      pendingPageSwitchAutoPlayRef.current = null;
-      return;
-    }
-
-    const isTranslatedReady =
-      Boolean(
-        translatedPage &&
-        translatedPage.pageNumber === pageNumber &&
-        translatedPage.lang === targetLang &&
-        (!bookId || translatedPage.bookId === bookId)
-      ) &&
-      (narrationSource === 'translated' ||
-        Boolean(parsedPage && parsedPage.pageNumber === pageNumber)) &&
-      sentences.length > 0;
-
-    if (isTranslatedReady) {
-      pendingPageSwitchAutoPlayRef.current = null;
-      speakFromIndex(0);
-    }
-  }, [
-    autoPlayOnPageSwitch,
-    bookId,
-    pageNumber,
-    targetLang,
-    narrationSource,
-    isTranslatingPage,
-    translatedPage,
-    parsedPage,
-    sentences.length,
-  ]);
-
   // Countdown Sleep Timer: pauses playback cleanly when countdown hits 0
   useEffect(() => {
     if (sleepSecondsLeft <= 0) return;
@@ -1187,13 +1107,19 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     if (!pending || pending.targetPage !== pageNumber) return;
     if (isTranslatingPage) return;
 
+    const hasMatchingTranslation = Boolean(
+      translatedPage &&
+        translatedPage.pageNumber === pageNumber &&
+        translatedPage.lang === targetLang
+    );
+
     if (
       sentences.length > 0 &&
-      (narrationSource === 'original' ||
-        (translatedPage && translatedPage.pageNumber === pageNumber))
+      (narrationSource === 'original' || hasMatchingTranslation)
     ) {
-      const clampedIdx = Math.min(sentences.length - 1, Math.max(0, pending.sentenceIndex));
       pendingSentenceStartRef.current = null;
+      setWaitingForTranslation(false);
+      const clampedIdx = Math.min(sentences.length - 1, Math.max(0, pending.sentenceIndex));
       speakFromIndex(clampedIdx);
       return;
     }
@@ -1203,7 +1129,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         pendingSentenceStartRef.current = null;
         return;
       }
-      if (!translatedPage && narrationSource === 'translated') {
+      if (!hasMatchingTranslation && narrationSource === 'translated') {
         if (!isCurrentlyOnline()) {
           setAudioMessage('Offline mode — resuming original text.');
           onNarrationSourceChange('original');
@@ -1213,7 +1139,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         }
       }
     }
-  }, [pageNumber, sentences, isTranslatingPage, parsedPage, translatedPage, narrationSource, isOnline]);
+  }, [pageNumber, targetLang, sentences, isTranslatingPage, parsedPage, translatedPage, narrationSource, isOnline]);
 
   // Handle chapter audio start queued from the Chapter List Play button
   useEffect(() => {
@@ -1608,7 +1534,6 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
       }
     }
 
-    pendingPageSwitchAutoPlayRef.current = null;
     setAudioMessage(null);
     isSpeakingRef.current = true;
     onSpeakingChange(true);
@@ -1891,7 +1816,6 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
     }
 
     if (isSpeaking) {
-      pendingPageSwitchAutoPlayRef.current = null;
       if (engineMode === 'hd' && audioRef.current && !isLoadingSentence) {
         pausedInPlaceRef.current = true;
         audioRef.current.pause();
@@ -1944,7 +1868,6 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         pendingChapterPlayRef.current = null;
         pendingSentenceStartRef.current = null;
         pendingAutoContinueRef.current = false;
-        pendingPageSwitchAutoPlayRef.current = null;
         setWaitingForTranslation(false);
         if (engineModeRef.current === 'hd' && audioRef.current && !isLoadingSentence) {
           pausedInPlaceRef.current = true;
@@ -1971,19 +1894,44 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         autoAdvanceRef.current = true;
         const destPage = targetPage ?? pageNumberRef.current;
         const safeIdx = Math.max(0, sentenceIndex);
+        const hasMatchingTranslation = Boolean(
+          translatedPage &&
+            translatedPage.pageNumber === destPage &&
+            translatedPage.lang === targetLang
+        );
         if (
           destPage === pageNumberRef.current &&
           sentencesRef.current.length > 0 &&
-          (narrationSource === 'original' ||
-            (translatedPage && translatedPage.pageNumber === destPage))
+          (narrationSource === 'original' || hasMatchingTranslation)
         ) {
           pendingSentenceStartRef.current = null;
+          setWaitingForTranslation(false);
           speakFromIndex(Math.min(sentencesRef.current.length - 1, safeIdx));
-        } else {
-          pendingSentenceStartRef.current = {
-            targetPage: destPage,
-            sentenceIndex: safeIdx,
-          };
+          return;
+        }
+
+        pendingSentenceStartRef.current = {
+          targetPage: destPage,
+          sentenceIndex: safeIdx,
+        };
+
+        if (
+          destPage === pageNumberRef.current &&
+          narrationSource === 'translated' &&
+          !hasMatchingTranslation &&
+          parsedPage &&
+          parsedPage.pageNumber === destPage &&
+          !parsedPage.isBlank
+        ) {
+          if (!isCurrentlyOnline()) {
+            setAudioMessage('Offline mode — resuming original text.');
+            onNarrationSourceChange('original');
+          } else {
+            setWaitingForTranslation(true);
+            if (!isTranslatingPage) {
+              onRequestTranslatePage();
+            }
+          }
         }
       },
       queueChapterPlayback: (targetPage, endPage, chapterTitle) => {
@@ -2886,7 +2834,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
   const isNeuralEngineActive = aiAvailable || Boolean(liveNeuralModel);
 
   return (
-    <div className="no-print sticky bottom-0 z-20 border-t border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#141312]">
+    <div className="no-print sticky bottom-0 z-20 shrink-0 border-t border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#141312]">
       <audio ref={audioRef} playsInline preload="auto" className="hidden" />
       <audio ref={previewAudioRef} playsInline preload="auto" className="hidden" />
 
@@ -2904,8 +2852,8 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
       )}
 
       {/* Visual Chapter Audio Timeline & Click-to-Seek Progress Bar */}
-      <div className="border-b border-stone-200/70 sepia:border-[#DFD4BC]/80 dark:border-stone-800/80">
-        <div className="max-w-[1680px] mx-auto px-3 sm:px-6 pt-1.5 pb-1 flex items-center gap-2.5 sm:gap-3">
+      <div className="border-b border-stone-200/75 sepia:border-[#DFD4BC]/80 dark:border-stone-800/80">
+        <div className="w-full px-4 sm:px-6 pt-2.5 pb-2 flex items-center gap-3">
           {/* Elapsed Time & Chapter Context */}
           <div className="flex items-center gap-2 shrink-0 min-w-0">
             <span className="font-mono-num tabular-nums text-[11px] font-medium text-stone-700 dark:text-stone-300 w-10 sm:w-11 text-right">
@@ -3130,90 +3078,97 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
         </div>
       </div>
 
-      <div className="max-w-[1680px] mx-auto px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-        {/* Left: Playback Transport */}
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled={!hasText}
-            onClick={() => {
-              unlockAudioElement();
-              speakFromIndex(Math.max(0, (activeSentenceIndex ?? 0) - 1));
-            }}
-            aria-label="Previous sentence"
-            className="h-9 w-8 sm:w-9 inline-flex items-center justify-center rounded-md text-stone-600 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800 disabled:opacity-35 cursor-pointer"
+      <div className="w-full px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-x-5 gap-y-3">
+        {/* Left Zone: Aligned Playback Transport */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <div
+            role="group"
+            aria-label="Audio playback controls"
+            className="inline-flex items-center gap-1.5"
           >
-            <SkipBack className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            disabled={!canClickListen || waitingForTranslation}
-            onClick={handlePlayPause}
-            aria-label={isSpeaking ? 'Pause audiobook' : 'Play audiobook'}
-            className="h-9 px-3 sm:px-3.5 inline-flex items-center gap-1.5 sm:gap-2 rounded-md text-sm font-medium bg-amber-700 hover:bg-amber-800 text-white disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            {waitingForTranslation || isLoadingSentence ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{waitingForTranslation ? 'Translating…' : 'Loading…'}</span>
-              </>
-            ) : isSpeaking ? (
-              <>
-                <Pause className="w-4 h-4" />
-                <span>Pause</span>
-              </>
-            ) : (
-              <>
-                <Play className="w-4 h-4" />
-                <span>Listen</span>
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={!hasText}
-            onClick={() => {
-              unlockAudioElement();
-              speakFromIndex(
-                Math.min(sentences.length - 1, (activeSentenceIndex ?? -1) + 1)
-              );
-            }}
-            aria-label="Next sentence"
-            className="h-9 w-8 sm:w-9 inline-flex items-center justify-center rounded-md text-stone-600 dark:text-stone-300 hover:bg-stone-200/70 dark:hover:bg-stone-800 disabled:opacity-35 cursor-pointer"
-          >
-            <SkipForward className="w-4 h-4" />
-          </button>
-
-          {(isSpeaking || activeSentenceIndex !== null) && (
             <button
               type="button"
+              disabled={!hasText}
+              onClick={() => {
+                unlockAudioElement();
+                speakFromIndex(Math.max(0, (activeSentenceIndex ?? 0) - 1));
+              }}
+              aria-label="Previous sentence"
+              title="Previous sentence"
+              className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-stone-200/90 sepia:border-[#DFD4BC] dark:border-stone-800 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1B1A18] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-35 transition-colors cursor-pointer shrink-0"
+            >
+              <SkipBack className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              disabled={!canClickListen || waitingForTranslation}
+              onClick={handlePlayPause}
+              aria-label={isSpeaking ? 'Pause audiobook' : 'Play audiobook'}
+              className="h-10 min-w-[106px] px-4 inline-flex items-center justify-center gap-2 rounded-lg text-sm font-semibold bg-amber-700 hover:bg-amber-800 text-white disabled:opacity-35 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {waitingForTranslation || isLoadingSentence ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span>{waitingForTranslation ? 'Translating…' : 'Loading…'}</span>
+                </>
+              ) : isSpeaking ? (
+                <>
+                  <Pause className="w-4 h-4 shrink-0" />
+                  <span>Pause</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-4 h-4 shrink-0" />
+                  <span>Listen</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={!hasText}
+              onClick={() => {
+                unlockAudioElement();
+                speakFromIndex(
+                  Math.min(sentences.length - 1, (activeSentenceIndex ?? -1) + 1)
+                );
+              }}
+              aria-label="Next sentence"
+              title="Next sentence"
+              className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-stone-200/90 sepia:border-[#DFD4BC] dark:border-stone-800 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1B1A18] text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-35 transition-colors cursor-pointer shrink-0"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              disabled={!isSpeaking && activeSentenceIndex === null}
               onClick={() => stopPlayback(true)}
               aria-label="Stop playback"
-              className="h-9 w-8 inline-flex items-center justify-center rounded-md text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 hover:bg-stone-200/70 dark:hover:bg-stone-800 cursor-pointer"
+              title="Stop playback"
+              className="h-9 w-9 inline-flex items-center justify-center rounded-lg border border-stone-200/90 sepia:border-[#DFD4BC] dark:border-stone-800 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1B1A18] text-stone-600 hover:text-stone-950 dark:text-stone-300 dark:hover:text-stone-100 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-30 transition-colors cursor-pointer shrink-0"
             >
               <Square className="w-3.5 h-3.5" />
             </button>
-          )}
-        </div>
-
-        {/* Center: Progress + Speed & Pitch Sliders + Voice Engine */}
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0 flex-1 justify-center">
-          <div className="hidden xl:flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 font-mono-num whitespace-nowrap">
-            <Volume2 className="w-3.5 h-3.5 text-amber-700 dark:text-amber-500 shrink-0" />
-            <span>
-              {hasText
-                ? `${currentPos}/${sentences.length}`
-                : canTranslateAndPlay
-                ? 'Ready'
-                : 'No text'}
-            </span>
           </div>
 
-          {/* Speed Slider */}
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-400 whitespace-nowrap">
-            <span className="uppercase tracking-wider font-medium text-[10px]">Speed</span>
+          <span className="hidden sm:inline-block font-mono-num tabular-nums text-xs text-stone-500 dark:text-stone-400 whitespace-nowrap pl-1">
+            {hasText
+              ? `${currentPos}/${sentences.length}`
+              : canTranslateAndPlay
+              ? 'Ready'
+              : 'No text'}
+          </span>
+        </div>
+
+        {/* Center Zone: Distinct Speed & Pitch Sliders + Volume */}
+        <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-3 min-w-0 flex-1">
+          {/* Speed Slider Module */}
+          <label className="inline-flex items-center gap-2.5 h-9 px-3 rounded-lg border border-stone-200/90 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#F5F3EE]/85 sepia:bg-[#EFE5CE]/80 dark:bg-[#1B1A18] text-xs text-stone-700 dark:text-stone-300 whitespace-nowrap shrink-0">
+            <span className="font-medium text-stone-600 dark:text-stone-400 min-w-[38px]">
+              Speed
+            </span>
             <input
               type="range"
               min={0.5}
@@ -3222,16 +3177,18 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
               value={rate}
               onChange={(e) => handleSpeedChange(parseFloat(e.target.value))}
               aria-label="Playback speed"
-              className="w-16 sm:w-20 accent-amber-700 cursor-pointer"
+              className="w-20 sm:w-24 accent-amber-700 cursor-pointer"
             />
-            <span className="font-mono-num w-9 text-stone-800 dark:text-stone-200">
+            <span className="font-mono-num tabular-nums w-9 text-right text-stone-900 dark:text-stone-100 font-medium">
               {rate.toFixed(2).replace(/0$/, '')}x
             </span>
           </label>
 
-          {/* Pitch Slider (persisted per voice profile) */}
-          <label className="inline-flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-400 whitespace-nowrap">
-            <span className="uppercase tracking-wider font-medium text-[10px]">Pitch</span>
+          {/* Pitch Slider Module (persisted per voice profile) */}
+          <label className="inline-flex items-center gap-2.5 h-9 px-3 rounded-lg border border-stone-200/90 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#F5F3EE]/85 sepia:bg-[#EFE5CE]/80 dark:bg-[#1B1A18] text-xs text-stone-700 dark:text-stone-300 whitespace-nowrap shrink-0">
+            <span className="font-medium text-stone-600 dark:text-stone-400 min-w-[32px]">
+              Pitch
+            </span>
             <input
               type="range"
               min={0.5}
@@ -3240,15 +3197,15 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
               value={pitch}
               onChange={(e) => handlePitchChange(parseFloat(e.target.value))}
               aria-label={`Playback pitch for ${activeVoiceProfile.name}`}
-              className="w-16 sm:w-20 accent-amber-700 cursor-pointer"
+              className="w-20 sm:w-24 accent-amber-700 cursor-pointer"
             />
-            <span className="font-mono-num tabular-nums w-9 text-stone-800 dark:text-stone-200">
+            <span className="font-mono-num tabular-nums w-9 text-right text-stone-900 dark:text-stone-100 font-medium">
               {pitch.toFixed(2).replace(/0$/, '')}x
             </span>
           </label>
 
-          {/* Volume Slider with Mute Toggle (persisted per voice profile) */}
-          <div className="inline-flex items-center gap-1.5 text-[11px] text-stone-600 dark:text-stone-400 whitespace-nowrap">
+          {/* Volume Slider with Mute Toggle */}
+          <div className="hidden md:inline-flex items-center gap-2 h-9 px-2.5 rounded-lg border border-stone-200/90 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#F5F3EE]/85 sepia:bg-[#EFE5CE]/80 dark:bg-[#1B1A18] text-xs text-stone-700 dark:text-stone-300 whitespace-nowrap shrink-0">
             <button
               type="button"
               onClick={handleToggleMute}
@@ -3272,9 +3229,9 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
               value={volume}
               onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
               aria-label={`Playback volume for ${activeVoiceProfile.name}`}
-              className="w-16 sm:w-20 accent-amber-700 cursor-pointer"
+              className="w-16 xl:w-20 accent-amber-700 cursor-pointer"
             />
-            <span className="font-mono-num tabular-nums w-8 text-stone-800 dark:text-stone-200">
+            <span className="font-mono-num tabular-nums w-8 text-right text-stone-800 dark:text-stone-200">
               {Math.round(volume * 100)}%
             </span>
           </div>
@@ -3285,54 +3242,108 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
               onClick={handleResetTone}
               title={`Reset speed, pitch (${activeVoiceProfile.defaultPitch.toFixed(2).replace(/0$/, '')}x), and volume (${Math.round(activeVoiceProfile.defaultVolume * 100)}%) to ${activeVoiceProfile.name} defaults`}
               aria-label="Reset speed, pitch, and volume to voice profile defaults"
-              className="h-6 px-1.5 inline-flex items-center gap-1 rounded text-[11px] text-stone-500 hover:text-stone-900 dark:text-stone-400 dark:hover:text-stone-100 hover:bg-stone-200/70 dark:hover:bg-stone-800 cursor-pointer"
+              className="h-9 px-2.5 inline-flex items-center gap-1.5 rounded-lg border border-stone-200/90 sepia:border-[#DFD4BC] dark:border-stone-800 text-xs font-medium text-stone-600 hover:text-stone-950 dark:text-stone-300 dark:hover:text-stone-100 hover:bg-stone-200/60 dark:hover:bg-stone-800 transition-colors cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="w-3 h-3" />
+              <RotateCcw className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Reset</span>
             </button>
           )}
+        </div>
 
-          {/* Neural TTS Voice Studio Trigger + Portal Bottom Sheet / Popover */}
-          <div ref={neuralDropdownRef} className="relative shrink-0">
+        {/* Right Zone: Voice Engine, Active Voice Selector, Source, Timer & Audio Export */}
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          {/* Engine Toggle: Neural TTS vs System Voice */}
+          <div
+            role="group"
+            aria-label="Speech engine"
+            className="inline-flex items-center rounded-lg border border-stone-300/90 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] p-1 gap-0.5 shrink-0"
+          >
             <button
-              ref={neuralTriggerRef}
               type="button"
-              onClick={() => {
-                unlockAudioElement();
-                setPreviewError(null);
-                setNeuralMenuOpen((prev) => !prev);
-              }}
-              aria-haspopup="dialog"
-              aria-expanded={neuralMenuOpen}
-              aria-label="Choose neural TTS voice and teaching style"
-              title={`Neural TTS Voice: ${activeVoiceProfile.name} (${activeVoiceProfile.tagline}) — ${activeVoiceProfile.description}`}
-              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded-md border text-xs transition-colors cursor-pointer whitespace-nowrap ${
+              onClick={() => handleEngineSwitch('hd')}
+              aria-pressed={engineMode === 'hd'}
+              title={
+                aiAvailable
+                  ? 'Neural studio TTS voices with free HD fallback'
+                  : 'Natural multi-language HD audio with neural voice profiles'
+              }
+              className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
                 engineMode === 'hd'
-                  ? 'border-amber-700/60 dark:border-amber-500/60 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-900 dark:text-stone-100 font-medium'
-                  : 'border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-700 dark:text-stone-300'
-              } hover:border-amber-700 dark:hover:border-amber-500`}
+                  ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
+                  : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
+              }`}
             >
-              <Sparkles
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  engineMode === 'hd'
-                    ? 'text-amber-700 dark:text-amber-500'
-                    : 'text-stone-400 dark:text-stone-500'
-                }`}
-              />
-              <span className="truncate max-w-[155px] sm:max-w-[210px]">
-                {activeVoiceProfile.name} · {activeVoiceProfile.tagline}
-              </span>
-              {isSpeaking && engineMode === 'hd' && activeProsodyKind && (
-                <span className="hidden xl:inline text-[10px] text-amber-800 dark:text-amber-400 font-normal">
-                  · {PROSODY_LABELS[activeProsodyKind]}
-                </span>
-              )}
-              <ChevronDown
-                className={`w-3.5 h-3.5 text-stone-400 transition-transform shrink-0 ${
-                  neuralMenuOpen ? 'rotate-180' : ''
-                }`}
-              />
+              Neural
             </button>
+            <button
+              type="button"
+              disabled={!speechSupported}
+              onClick={() => handleEngineSwitch('device')}
+              aria-pressed={engineMode === 'device'}
+              title={
+                speechSupported
+                  ? `System voices via Web Speech API (${sortedVoices.length} available)`
+                  : 'Web Speech API is not supported in this browser'
+              }
+              className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap disabled:opacity-40 transition-colors ${
+                engineMode === 'device'
+                  ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
+                  : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
+              }`}
+            >
+              System
+            </button>
+          </div>
+
+          {/* Active Voice Selector (shows Neural Studio in Neural mode, System dropdown in System mode) */}
+          <div ref={neuralDropdownRef} className="relative shrink-0">
+            {engineMode === 'hd' ? (
+              <button
+                ref={neuralTriggerRef}
+                type="button"
+                onClick={() => {
+                  unlockAudioElement();
+                  setPreviewError(null);
+                  setNeuralMenuOpen((prev) => !prev);
+                }}
+                aria-haspopup="dialog"
+                aria-expanded={neuralMenuOpen}
+                aria-label="Choose neural TTS voice and teaching style"
+                title={`Neural TTS Voice: ${activeVoiceProfile.name} (${activeVoiceProfile.tagline}) — ${activeVoiceProfile.description}`}
+                className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg border border-amber-700/50 dark:border-amber-500/50 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-stone-900 dark:text-stone-100 text-xs font-medium hover:border-amber-700 dark:hover:border-amber-400 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-500" />
+                <span className="truncate max-w-[140px] sm:max-w-[175px]">
+                  {activeVoiceProfile.name} · {activeVoiceProfile.tagline}
+                </span>
+                {isSpeaking && activeProsodyKind && (
+                  <span className="hidden 2xl:inline text-[11px] text-amber-800 dark:text-amber-400 font-normal">
+                    · {PROSODY_LABELS[activeProsodyKind]}
+                  </span>
+                )}
+                <ChevronDown
+                  className={`w-3.5 h-3.5 text-stone-400 transition-transform shrink-0 ${
+                    neuralMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            ) : (
+              speechSupported && (
+                <SystemVoiceSelect
+                  selectedVoiceId={selectedVoiceId}
+                  engineMode={engineMode}
+                  speechLang={langOption.speechLang}
+                  langName={langOption.name}
+                  sortedVoicesCount={sortedVoices.length}
+                  matchingVoices={matchingVoices}
+                  otherVoices={otherVoices}
+                  voicesLoaded={voicesLoaded}
+                  onRefreshVoices={refreshSystemVoices}
+                  onChangeVoice={onSystemVoiceChangeStable}
+                  onPreviewVoice={onPreviewSystemVoiceStable}
+                />
+              )
+            )}
 
             {neuralMenuOpen &&
               typeof document !== 'undefined' &&
@@ -3758,70 +3769,21 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
               )}
           </div>
 
-          {/* Engine Toggle: Neural TTS vs System Voice (Web Speech API) */}
-          <div className="inline-flex rounded border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => handleEngineSwitch('hd')}
-              title={
-                aiAvailable
-                  ? 'Neural studio TTS voices with free HD fallback'
-                  : 'Natural multi-language HD audio with neural voice profiles'
-              }
-              className={`h-6 px-2 rounded-sm text-[11px] font-medium cursor-pointer whitespace-nowrap transition-colors ${
-                engineMode === 'hd'
-                  ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
-                  : 'text-stone-600 dark:text-stone-300'
-              }`}
-            >
-              Neural
-            </button>
-            <button
-              type="button"
-              disabled={!speechSupported}
-              onClick={() => handleEngineSwitch('device')}
-              title={
-                speechSupported
-                  ? `System voices via Web Speech API (${sortedVoices.length} available)`
-                  : 'Web Speech API is not supported in this browser'
-              }
-              className={`h-6 px-2 rounded-sm text-[11px] font-medium cursor-pointer whitespace-nowrap disabled:opacity-40 transition-colors ${
-                engineMode === 'device'
-                  ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
-                  : 'text-stone-600 dark:text-stone-300'
-              }`}
-            >
-              System
-            </button>
-          </div>
-
-          {/* Web Speech API System Voice Profile Selector (isolated & memoized to keep AudiobookBar renders <3ms) */}
-          {speechSupported && (
-            <SystemVoiceSelect
-              selectedVoiceId={selectedVoiceId}
-              engineMode={engineMode}
-              speechLang={langOption.speechLang}
-              langName={langOption.name}
-              sortedVoicesCount={sortedVoices.length}
-              matchingVoices={matchingVoices}
-              otherVoices={otherVoices}
-              voicesLoaded={voicesLoaded}
-              onRefreshVoices={refreshSystemVoices}
-              onChangeVoice={onSystemVoiceChangeStable}
-              onPreviewVoice={onPreviewSystemVoiceStable}
-            />
-          )}
-
           {/* Original EN vs Translated Narration Source */}
-          <div className="hidden lg:inline-flex rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1F1E1B] p-0.5">
+          <div
+            role="group"
+            aria-label="Narration source"
+            className="hidden xl:inline-flex items-center rounded-lg border border-stone-300/90 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] p-1 gap-0.5 shrink-0"
+          >
             <button
               type="button"
               onClick={() => onNarrationSourceChange('translated')}
+              aria-pressed={narrationSource === 'translated'}
               title="Read translated text aloud"
-              className={`h-6 px-2 rounded-sm text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+              className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
                 narrationSource === 'translated'
                   ? 'bg-amber-700 text-white'
-                  : 'text-stone-600 dark:text-stone-300'
+                  : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
               }`}
             >
               Translated
@@ -3829,21 +3791,22 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
             <button
               type="button"
               onClick={() => onNarrationSourceChange('original')}
+              aria-pressed={narrationSource === 'original'}
               title="Read original English text aloud"
-              className={`h-6 px-2 rounded-sm text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+              className={`h-7 px-2.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors ${
                 narrationSource === 'original'
                   ? 'bg-amber-700 text-white'
-                  : 'text-stone-600 dark:text-stone-300'
+                  : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
               }`}
             >
-              Original EN
+              Original
             </button>
           </div>
 
           {/* Sleep Timer */}
           <label
             title="Sleep Timer — automatically pauses narration"
-            className="hidden sm:inline-flex items-center gap-1 text-xs text-stone-600 dark:text-stone-400 whitespace-nowrap"
+            className="hidden lg:inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 whitespace-nowrap shrink-0"
           >
             <Timer
               className={`w-3.5 h-3.5 shrink-0 ${
@@ -3860,7 +3823,7 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
                 setSleepTimerMinutes(mins);
                 setSleepSecondsLeft(mins * 60);
               }}
-              className="h-7 px-1.5 rounded border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#1F1E1B] text-[11px] font-mono-num text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-700 cursor-pointer"
+              className="h-9 px-2.5 rounded-lg border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-xs font-mono-num text-stone-800 dark:text-stone-200 focus:outline-none focus:border-amber-700 cursor-pointer"
             >
               <option value={0}>Sleep: Off</option>
               <option value={5}>5 min</option>
@@ -3869,13 +3832,13 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
               <option value={60}>60 min</option>
             </select>
             {sleepDisplay && (
-              <span className="font-mono-num text-[11px] font-medium text-amber-800 dark:text-amber-400">
+              <span className="font-mono-num text-xs font-medium text-amber-800 dark:text-amber-400">
                 {sleepDisplay}
               </span>
             )}
           </label>
 
-          <label className="hidden 2xl:inline-flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer whitespace-nowrap select-none">
+          <label className="hidden 2xl:inline-flex items-center gap-1.5 h-9 px-2.5 text-xs text-stone-600 dark:text-stone-400 cursor-pointer whitespace-nowrap select-none">
             <input
               type="checkbox"
               checked={autoAdvance}
@@ -3884,15 +3847,8 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
             />
             Auto-next
           </label>
-        </div>
 
-        {/* Right: Download Audio (MP3 / WAV) */}
-        <div className="shrink-0 flex items-center gap-2">
-          {hasText && (
-            <span className="xl:hidden text-[11px] font-mono-num text-stone-500 dark:text-stone-400 whitespace-nowrap">
-              {currentPos}/{sentences.length}
-            </span>
-          )}
+          {/* Download Audio (MP3 / WAV) */}
           <button
             type="button"
             disabled={!canClickListen || isDownloadingAudio}
@@ -3902,12 +3858,12 @@ const AudiobookBarInner: React.FC<AudiobookBarProps> = ({
                 ? `Generate & download page audiobook with ${activeVoiceProfile.name} (${activeVoiceProfile.tagline})`
                 : `Generate & download page audiobook (${activeVoiceProfile.name} · ${activeVoiceProfile.tagline})`
             }
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 sm:px-3 rounded-md border border-stone-300 dark:border-stone-700 text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-200/70 dark:hover:bg-stone-800 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-xs font-medium text-stone-700 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             {isDownloadingAudio ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
             ) : (
-              <Download className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5 shrink-0" />
             )}
             <span className="hidden sm:inline">
               {isDownloadingAudio ? 'Saving…' : 'Audio'}

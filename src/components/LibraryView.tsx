@@ -296,7 +296,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
   const hasActiveFilter = hasQuery || activeFilter !== 'all';
 
   return (
-    <main className="max-w-6xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-7">
+    <main className="w-full px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-7">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 pb-5">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-stone-950 sepia:text-[#2F241A] dark:text-stone-50">
@@ -627,7 +627,7 @@ const LibraryViewInner: React.FC<LibraryViewProps> = ({
         </div>
       ) : (
         /* Books Grid */
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4 gap-6">
           {filteredBooks.map((book) => {
             const isCurrent = book.id === activeBookId;
             const translatedCount = translatedCountsByBook[book.id] ?? 0;

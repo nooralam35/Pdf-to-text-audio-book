@@ -29,7 +29,7 @@ import { DiscoverView, type DiscoverBookAction } from './components/DiscoverView
 import { QuranStudioView } from './components/QuranStudioView';
 import { ChapterProgressTracker } from './components/ChapterProgressTracker';
 import { ChapterSidebar } from './components/ChapterSidebar';
-import { PdfViewerPane, type PendingOcrReview } from './components/PdfViewerPane';
+import { PdfViewerPane } from './components/PdfViewerPane';
 import {
   TranslatedReaderPane,
   type NextPagePrefetchStatus,
@@ -46,6 +46,7 @@ import {
   fetchExternalBookAsPdfBuffer,
   summarizeChapterApi,
 } from './lib/bookDiscovery';
+import { fetchOfficialBookCover } from './lib/bookCoverClient';
 import type { ShareQuotePayload } from './lib/highlightCardCanvas';
 import { looksLikeQuranBook } from './lib/quranClient';
 import {
@@ -62,7 +63,6 @@ import {
 import {
   detectChapters,
   detectGarbledBlocks,
-  extractHighResCoverFromPage1,
   extractPageContent,
   extractPdfMetadata,
   loadPdfFromBuffer,
@@ -71,7 +71,6 @@ import {
   runClientOcrOnPage,
   type LoadedPdf,
 } from './lib/pdfEngine';
-import { fetchOfficialBookCover } from './lib/bookCoverClient';
 import { exportTranslatedPdf } from './lib/pdfExporter';
 import {
   countTranslationsForBookLang,
@@ -111,8 +110,8 @@ import {
 import {
   checkServerCapabilities,
   DEFAULT_TUTOR_PROMPT,
+  isTranslatedRecordValid,
   LEGACY_TUTOR_PROMPT,
-  PREVIOUS_DEFAULT_TUTOR_PROMPT,
   downloadBlob,
   sanitizeUserFacingError,
   splitBlocksIntoSentences,
@@ -141,6 +140,74 @@ import type {
 
 type MobilePane = 'pdf' | 'translated' | 'chapters';
 
+const STORAGE_KEYS = {
+  targetLang: 'bhashabook-target-lang',
+  activeBookId: 'bhashabook-active-book-id',
+  activeTab: 'bhashabook-active-tab',
+  mobilePane: 'bhashabook-mobile-pane',
+  preserveTerms: 'bhashabook-preserve-terms',
+  customTerms: 'bhashabook-custom-terms',
+  autoDownloadFast: 'bhashabook-auto-download-fast',
+  narrationSource: 'bhashabook-narration-source',
+} as const;
+
+function isValidLanguageCode(value: string | null | undefined): value is LanguageCode {
+  return Boolean(value && LANGUAGES.some((l) => l.code === value));
+}
+
+function readStorageString(key: string, fallback: string): string {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function readStorageBool(key: string, fallback: boolean): boolean {
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw === 'true';
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStorageItem(key: string, value: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+
+function readSavedLanguageCode(): LanguageCode {
+  const saved = readStorageString(STORAGE_KEYS.targetLang, '');
+  return isValidLanguageCode(saved) ? saved : 'hi';
+}
+
+function readSavedActiveTab(): ActiveTab {
+  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const saved = readStorageString(STORAGE_KEYS.activeTab, '');
+  const validTabs: ActiveTab[] = ['discover', 'library', 'reader', 'export', 'quran'];
+  if (validTabs.includes(saved as ActiveTab)) {
+    if (offline && saved === 'discover') {
+      return 'library';
+    }
+    return saved as ActiveTab;
+  }
+  return offline ? 'library' : 'discover';
+}
+
+function readSavedMobilePane(): MobilePane {
+  const saved = readStorageString(STORAGE_KEYS.mobilePane, '');
+  return saved === 'pdf' || saved === 'translated' || saved === 'chapters'
+    ? saved
+    : 'translated';
+}
+
 const EMPTY_BOOKMARKS: number[] = [];
 const onPdfViewerProfile = createProfilerOnRender('PdfViewerPane');
 const onTranslatedReaderProfile = createProfilerOnRender('TranslatedReaderPane');
@@ -160,10 +227,8 @@ export default function App() {
   const [readerScrollProgress, setReaderScrollProgress] = useState<number>(0);
 
   // Navigation & Reading Themes (Light Paper, Sepia, OLED Dark)
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    typeof navigator !== 'undefined' && navigator.onLine === false ? 'library' : 'discover'
-  );
-  const [mobilePane, setMobilePane] = useState<MobilePane>('translated');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => readSavedActiveTab());
+  const [mobilePane, setMobilePane] = useState<MobilePane>(() => readSavedMobilePane());
   const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
   );
@@ -209,7 +274,7 @@ export default function App() {
 
   // Reader State
   const [currentPage, setCurrentPage] = useState(1);
-  const [targetLang, setTargetLang] = useState<LanguageCode>('hi');
+  const [targetLang, setTargetLangState] = useState<LanguageCode>(() => readSavedLanguageCode());
   const [engine, setEngineState] = useState<TranslationEngine>(() => {
     if (typeof window === 'undefined') return 'free';
     const saved = localStorage.getItem('bhashabook-engine');
@@ -225,42 +290,28 @@ export default function App() {
   }, []);
   const [translationStyle, setTranslationStyle] = useState<TranslationStyle>(() => {
     if (typeof window === 'undefined') return 'faithful';
-    const saved = localStorage.getItem('bhashabook-translation-style');
-    const savedPrompt = localStorage.getItem('bhashabook-tutor-prompt')?.trim();
-    if (
-      !saved ||
-      savedPrompt === LEGACY_TUTOR_PROMPT ||
-      savedPrompt === PREVIOUS_DEFAULT_TUTOR_PROMPT
-    ) {
-      return 'faithful';
-    }
+    const saved = localStorage.getItem('bhashabook-translation-style-v2');
     return saved === 'tutor' ? 'tutor' : 'faithful';
   });
   const [tutorPrompt, setTutorPrompt] = useState<string>(() => {
     if (typeof window === 'undefined') return DEFAULT_TUTOR_PROMPT;
-    const saved = localStorage.getItem('bhashabook-tutor-prompt')?.trim();
-    if (
-      !saved ||
-      saved === LEGACY_TUTOR_PROMPT ||
-      saved === PREVIOUS_DEFAULT_TUTOR_PROMPT
-    ) {
+    const saved = localStorage.getItem('bhashabook-tutor-prompt');
+    if (!saved || saved.trim().length === 0 || saved.trim() === LEGACY_TUTOR_PROMPT) {
       return DEFAULT_TUTOR_PROMPT;
     }
     return saved;
   });
-  const [preserveTerms, setPreserveTerms] = useState(false);
+  const [preserveTerms, setPreserveTerms] = useState<boolean>(() =>
+    readStorageBool(STORAGE_KEYS.preserveTerms, false)
+  );
   const [autoPreloadNext, setAutoPreloadNext] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     const saved = localStorage.getItem('bhashabook-auto-preload-next');
     return saved === null ? true : saved === 'true';
   });
-  const [autoPlayOnPageSwitch, setAutoPlayOnPageSwitch] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return localStorage.getItem('bhashabook-autoplay-on-page-switch') === 'true';
-  });
-  const autoPlayOnPageSwitchRef = useRef(autoPlayOnPageSwitch);
-  autoPlayOnPageSwitchRef.current = autoPlayOnPageSwitch;
-  const [customTermsInput, setCustomTermsInput] = useState('');
+  const [customTermsInput, setCustomTermsInput] = useState<string>(() =>
+    readStorageString(STORAGE_KEYS.customTerms, '')
+  );
   const [voiceStylePreference, setVoiceStylePreference] = useState<VoiceStylePreference>(() => {
     if (typeof window === 'undefined') return 'teacher';
     const saved = localStorage.getItem('bhashabook-voice-style-preference');
@@ -270,7 +321,7 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem('bhashabook-translation-style', translationStyle);
+      localStorage.setItem('bhashabook-translation-style-v2', translationStyle);
     } catch {
       // ignore storage errors
     }
@@ -323,11 +374,12 @@ export default function App() {
     ];
     return allowed.includes(saved as OcrScriptMode) ? (saved as OcrScriptMode) : 'auto';
   });
-  const [pendingOcrReview, setPendingOcrReview] = useState<PendingOcrReview | null>(null);
   const [batchProgress, setBatchProgress] = useState<BatchTranslationProgress | null>(null);
   const batchInFlightRef = useRef(false);
-  const [autoDownloadAfterFast, setAutoDownloadAfterFast] = useState(true);
-  const autoDownloadAfterFastRef = useRef(true);
+  const [autoDownloadAfterFast, setAutoDownloadAfterFast] = useState<boolean>(() =>
+    readStorageBool(STORAGE_KEYS.autoDownloadFast, true)
+  );
+  const autoDownloadAfterFastRef = useRef(autoDownloadAfterFast);
   autoDownloadAfterFastRef.current = autoDownloadAfterFast;
   const activeTabRef = useRef<ActiveTab>(activeTab);
   activeTabRef.current = activeTab;
@@ -457,7 +509,7 @@ export default function App() {
   const [prefetchErrorKeys, setPrefetchErrorKeys] = useState<Set<string>>(() => new Set());
   const activeBookIdRef = useRef<string | null>(null);
   const currentPageRef = useRef<number>(1);
-  const targetLangRef = useRef<LanguageCode>('hi');
+  const targetLangRef = useRef<LanguageCode>(targetLang);
   const aiAvailableRef = useRef<boolean>(false);
   const ocrScriptModeRef = useRef<OcrScriptMode>('auto');
 
@@ -465,7 +517,11 @@ export default function App() {
   const [activeSentenceIndex, setActiveSentenceIndex] = useState<number | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isPreparingAudio, setIsPreparingAudio] = useState(false);
-  const [narrationSource, setNarrationSource] = useState<'translated' | 'original'>('translated');
+  const [narrationSource, setNarrationSource] = useState<'translated' | 'original'>(() =>
+    readStorageString(STORAGE_KEYS.narrationSource, 'translated') === 'original'
+      ? 'original'
+      : 'translated'
+  );
   const [jumpRequest, setJumpRequest] = useState<{ index: number; nonce: number } | null>(null);
   const audiobookControlRef = useRef<AudiobookControlHandle | null>(null);
 
@@ -517,14 +573,6 @@ export default function App() {
     localStorage.setItem('bhashabook-auto-preload-next', String(autoPreloadNext));
   }, [autoPreloadNext]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('bhashabook-autoplay-on-page-switch', String(autoPlayOnPageSwitch));
-    } catch {
-      // ignore storage errors
-    }
-  }, [autoPlayOnPageSwitch]);
-
   // Refresh Daily Reading Goal snapshot on midnight date rollover or when opening Library
   useEffect(() => {
     if (activeTab === 'library') {
@@ -551,6 +599,35 @@ export default function App() {
       // ignore storage errors
     }
   }, [ocrScriptMode]);
+
+  useEffect(() => {
+    writeStorageItem(STORAGE_KEYS.activeTab, activeTab);
+  }, [activeTab]);
+
+  useEffect(() => {
+    writeStorageItem(STORAGE_KEYS.mobilePane, mobilePane);
+  }, [mobilePane]);
+
+  useEffect(() => {
+    writeStorageItem(STORAGE_KEYS.preserveTerms, String(preserveTerms));
+  }, [preserveTerms]);
+
+  useEffect(() => {
+    writeStorageItem(STORAGE_KEYS.customTerms, customTermsInput);
+  }, [customTermsInput]);
+
+  useEffect(() => {
+    writeStorageItem(STORAGE_KEYS.autoDownloadFast, String(autoDownloadAfterFast));
+  }, [autoDownloadAfterFast]);
+
+  useEffect(() => {
+    writeStorageItem(STORAGE_KEYS.narrationSource, narrationSource);
+  }, [narrationSource]);
+
+  useEffect(() => {
+    if (isInitializing || !activeBook?.id) return;
+    writeStorageItem(STORAGE_KEYS.activeBookId, activeBook.id);
+  }, [isInitializing, activeBook?.id]);
 
   activeBookIdRef.current = activeBook?.id ?? null;
   currentPageRef.current = currentPage;
@@ -620,6 +697,26 @@ export default function App() {
     }
   }, []);
 
+  const setTargetLang = useCallback(
+    (next: LanguageCode) => {
+      if (!isValidLanguageCode(next)) return;
+      targetLangRef.current = next;
+      setTargetLangState(next);
+      writeStorageItem(STORAGE_KEYS.targetLang, next);
+      const bookId = activeBookIdRef.current;
+      if (bookId && activeTabRef.current !== 'quran') {
+        updateBookProgress(bookId, { lastTargetLang: next })
+          .then((updated) => {
+            if (updated) {
+              syncUpdatedBookInState(updated, true);
+            }
+          })
+          .catch(() => {});
+      }
+    },
+    [syncUpdatedBookInState]
+  );
+
   // Reconcile activeBook immutably whenever books metadata updates, preventing stale or null state renders
   useEffect(() => {
     setActiveBook((curr) => {
@@ -637,6 +734,10 @@ export default function App() {
         !bookmarksChanged &&
         curr.isBookmarked === cleanMatch.isBookmarked &&
         curr.lastPage === cleanMatch.lastPage &&
+        curr.lastTargetLang === cleanMatch.lastTargetLang &&
+        curr.lastAudioPage === cleanMatch.lastAudioPage &&
+        curr.lastSentenceIndex === cleanMatch.lastSentenceIndex &&
+        curr.lastNarrationSource === cleanMatch.lastNarrationSource &&
         curr.annotations === cleanMatch.annotations &&
         curr.hasLocalPdf === cleanMatch.hasLocalPdf &&
         curr.numPages === cleanMatch.numPages &&
@@ -681,7 +782,7 @@ export default function App() {
         p1,
       ] = await Promise.all([
         detectChapters(pdf),
-        extractHighResCoverFromPage1(pdf),
+        renderPageToDataUrl(pdf, 1, 1.25, 'image/jpeg', 0.85),
         pdf.getPage(1),
       ]);
       const vp1 = p1.getViewport({ scale: 1.0 });
@@ -701,13 +802,7 @@ export default function App() {
           book.publicationYear || detectedPublicationYear || book.discoveredBook?.year,
         fileName: fileName || book.fileName,
         numPages: pdf.numPages,
-        coverDataUrl:
-          book.coverSource === 'official' && book.coverDataUrl
-            ? book.coverDataUrl
-            : coverRes.dataUrl || book.coverDataUrl,
-        coverSource: book.coverSource === 'official' ? 'official' : 'page1',
-        coverWidth: book.coverSource === 'official' ? book.coverWidth : coverRes.width,
-        coverHeight: book.coverSource === 'official' ? book.coverHeight : coverRes.height,
+        coverDataUrl: coverRes.dataUrl || book.coverDataUrl,
         chapters: chapters.length > 0 ? chapters : book.chapters,
         pdfData: buffer,
         hasLocalPdf: true,
@@ -730,7 +825,12 @@ export default function App() {
   const openStoredBook = useCallback(
     async (
       book: StoredBook,
-      options?: { pageOverride?: number; restoreAudioState?: boolean }
+      options?: {
+        pageOverride?: number;
+        restoreAudioState?: boolean;
+        preserveSelectedLang?: boolean;
+        skipAutoTranslate?: boolean;
+      }
     ) => {
       setAppBanner(null);
       setIsLoadingActivePdf(true);
@@ -783,6 +883,18 @@ export default function App() {
           )
         );
 
+        const bookSavedLang = isValidLanguageCode(resolvedBook.lastTargetLang)
+          ? resolvedBook.lastTargetLang
+          : undefined;
+        const shouldRestoreBookLang =
+          !options?.preserveSelectedLang &&
+          Boolean(bookSavedLang) &&
+          (Boolean(options?.restoreAudioState) ||
+            resolvedBook.id !== activeBookIdRef.current ||
+            !readStorageString(STORAGE_KEYS.targetLang, ''));
+        const effectiveLang: LanguageCode =
+          shouldRestoreBookLang && bookSavedLang ? bookSavedLang : targetLangRef.current;
+
         // Backfill author & publication date from PDF metadata for books saved before metadata support
         let backfilledAuthor: string | undefined;
         let backfilledPubDate: string | undefined;
@@ -807,6 +919,7 @@ export default function App() {
         const now = Date.now();
         const metadataPatch = {
           lastPage: targetPage,
+          lastTargetLang: effectiveLang,
           lastOpenedAt: now,
           ...(backfilledAuthor ? { author: backfilledAuthor } : {}),
           ...(backfilledPubDate ? { publicationDate: backfilledPubDate } : {}),
@@ -832,17 +945,31 @@ export default function App() {
           }
           return pdfDoc;
         });
+
+        activeBookIdRef.current = updatedBook.id;
+        currentPageRef.current = targetPage;
+        targetLangRef.current = effectiveLang;
+        writeStorageItem(STORAGE_KEYS.activeBookId, updatedBook.id);
+        writeStorageItem(STORAGE_KEYS.targetLang, effectiveLang);
+        setTargetLangState(effectiveLang);
+
         setActiveBook(updatedBook);
         syncUpdatedBookInState(updatedBook);
         setCurrentPage(targetPage);
 
-        if (options?.restoreAudioState) {
-          if (updatedBook.lastTargetLang) {
-            setTargetLang(updatedBook.lastTargetLang);
-          }
-          if (updatedBook.lastNarrationSource) {
-            setNarrationSource(updatedBook.lastNarrationSource);
-          }
+        if (options?.restoreAudioState && updatedBook.lastNarrationSource) {
+          setNarrationSource(updatedBook.lastNarrationSource);
+        }
+
+        if (!options?.skipAutoTranslate && effectiveLang !== 'orig') {
+          autoHealRequestRef.current = makeTranslationKey(
+            updatedBook.id,
+            effectiveLang,
+            targetPage
+          );
+          setAutoTranslateNonce((n) => n + 1);
+        } else {
+          autoHealRequestRef.current = null;
         }
 
         if (
@@ -895,12 +1022,39 @@ export default function App() {
         if (cancelled) return;
 
         setBooks(existingBooks);
-        refreshLibraryCounts(existingBooks, targetLang).catch(() => {});
+
+        const savedBookId = readStorageString(STORAGE_KEYS.activeBookId, '');
+        const hasSavedGlobalLang = isValidLanguageCode(
+          readStorageString(STORAGE_KEYS.targetLang, '')
+        );
+        const mostRecentBook = [...existingBooks].sort(
+          (a, b) => (b.lastOpenedAt ?? b.addedAt) - (a.lastOpenedAt ?? a.addedAt)
+        )[0];
 
         const initialBook =
-          existingBooks.find((b) => b.id === PRELOADED_OBS_BOOK_ID) ?? existingBooks[0];
+          (savedBookId ? existingBooks.find((b) => b.id === savedBookId) : undefined) ??
+          mostRecentBook ??
+          existingBooks.find((b) => b.id === PRELOADED_OBS_BOOK_ID) ??
+          existingBooks[0];
+
+        let bootLang = targetLangRef.current;
+        if (
+          !hasSavedGlobalLang &&
+          initialBook?.lastTargetLang &&
+          isValidLanguageCode(initialBook.lastTargetLang)
+        ) {
+          bootLang = initialBook.lastTargetLang;
+          targetLangRef.current = bootLang;
+          writeStorageItem(STORAGE_KEYS.targetLang, bootLang);
+          setTargetLangState(bootLang);
+        }
+
+        refreshLibraryCounts(existingBooks, bootLang).catch(() => {});
+
         if (initialBook && !activeBookIdRef.current) {
           const stripped = stripBookBinary(initialBook);
+          activeBookIdRef.current = stripped.id;
+          writeStorageItem(STORAGE_KEYS.activeBookId, stripped.id);
           setActiveBook(stripped);
           setCurrentPage(
             Math.max(1, Math.min(stripped.numPages, stripped.lastPage ?? 1))
@@ -914,7 +1068,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshLibraryCounts]);
 
   // Lazy-load the active PDF (or initialize the sample guidebook on first Reader/Export visit)
   const activeBookIdForLazy = activeBook?.id ?? null;
@@ -967,7 +1121,7 @@ export default function App() {
             p1,
           ] = await Promise.all([
             detectChapters(pdf),
-            extractHighResCoverFromPage1(pdf),
+            renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
             pdf.getPage(1),
           ]);
           const vp1 = p1.getViewport({ scale: 1.0 });
@@ -983,13 +1137,12 @@ export default function App() {
             fileName: 'OBS ADVANCED BOOK 6 x 9 in.docx.pdf',
             numPages: pdf.numPages,
             coverDataUrl: coverRes.dataUrl,
-            coverSource: 'page1',
-            coverWidth: coverRes.width,
-            coverHeight: coverRes.height,
             chapters,
             sourceUrl: PRELOADED_OBS_BOOK_URL,
             addedAt: Date.now(),
+            lastOpenedAt: Date.now(),
             lastPage: initialPage,
+            lastTargetLang: targetLangRef.current,
             pageWidth: vp1.width,
             pageHeight: vp1.height,
           };
@@ -1006,9 +1159,21 @@ export default function App() {
             setBooks(updatedList);
             refreshLibraryCounts(updatedList, targetLangRef.current).catch(() => {});
             if (!activeBookIdRef.current) {
+              const effectiveLang = targetLangRef.current;
+              activeBookIdRef.current = obsBook.id;
+              currentPageRef.current = initialPage;
+              writeStorageItem(STORAGE_KEYS.activeBookId, obsBook.id);
               setLoadedPdf(pdf);
               setActiveBook(stripBookBinary(obsBook));
               setCurrentPage(initialPage);
+              if (effectiveLang !== 'orig') {
+                autoHealRequestRef.current = makeTranslationKey(
+                  obsBook.id,
+                  effectiveLang,
+                  initialPage
+                );
+                setAutoTranslateNonce((n) => n + 1);
+              }
             } else {
               pdf.cleanup().catch(() => {});
             }
@@ -1033,6 +1198,12 @@ export default function App() {
     };
   }, [activeBookIdForLazy, activeTab, books.length, isInitializing, loadedPdf, openStoredBook, refreshLibraryCounts, syncUpdatedBookInState]);
 
+  const autoHealRequestRef = useRef<string | null>(null);
+  const cancelledAutoKeyRef = useRef<string | null>(null);
+  const pendingModeRetranslateRef = useRef<string | null>(null);
+  const [cacheCheckedKey, setCacheCheckedKey] = useState<string | null>(null);
+  const [autoTranslateNonce, setAutoTranslateNonce] = useState(0);
+
   // Load lightweight cached translations (figures stripped from bulk list) for the active book + target language
   const activeBookId = activeBook?.id ?? null;
   useEffect(() => {
@@ -1040,10 +1211,11 @@ export default function App() {
     let cancelled = false;
     listLightTranslationsForBookLang(activeBookId, targetLang).then((rows) => {
       if (!cancelled) {
-        setBookTranslations(rows);
+        const validRows = rows.filter((r) => isTranslatedRecordValid(r, targetLang));
+        setBookTranslations(validRows);
         setTranslatedCountsByBook((prev) => ({
           ...prev,
-          [activeBookId]: rows.length,
+          [activeBookId]: validRows.length,
         }));
       }
     });
@@ -1064,12 +1236,15 @@ export default function App() {
   useEffect(() => {
     if (!activeBookId || !loadedPdf) return;
     let cancelled = false;
+    const pageLangKey = makeTranslationKey(activeBookId, targetLang, currentPage);
 
-    // Abort any stale single-page translation from the previous page/language so the spinner never gets stuck
+    // Abort any stale single-page translation from the previous page/language and clear stale page view
     pageTranslateAbortRef.current?.abort();
     pageTranslateAbortRef.current = null;
     setIsTranslatingPage(false);
     setTranslationError(null);
+    setTranslatedPage(null);
+    setCacheCheckedKey(null);
     updateBookProgress(activeBookId, {
       lastPage: currentPage,
       lastTargetLang: targetLang,
@@ -1082,16 +1257,21 @@ export default function App() {
       })
       .catch(() => {});
 
-    // Record this unique page toward today's Daily Reading Goal when actively reading
-    if (activeTab === 'reader') {
-      setDailyReadingGoal(recordPageReadToday(activeBookId, currentPage));
-    }
-
     (async () => {
-      // 1. Check cached translation immediately for instant offline rendering
-      const cachedTr = await getTranslation(activeBookId, targetLang, currentPage);
+      // 1. Check cached translation immediately and reject poisoned untranslated fallback records
+      const rawCachedTr = await getTranslation(activeBookId, targetLang, currentPage);
+      const cachedTr = isTranslatedRecordValid(rawCachedTr, targetLang) ? rawCachedTr : null;
       if (!cancelled) {
         setTranslatedPage(cachedTr ?? null);
+        if (
+          targetLang !== 'orig' &&
+          !cachedTr &&
+          (cancelledAutoKeyRef.current !== pageLangKey || Boolean(rawCachedTr))
+        ) {
+          autoHealRequestRef.current = pageLangKey;
+          setAutoTranslateNonce((n) => n + 1);
+        }
+        setCacheCheckedKey(pageLangKey);
       }
 
       // 2. Check cached parsed page or extract fresh from PDF.js (and auto-recover garbled/scanned pages with AI Vision OCR)
@@ -1147,11 +1327,10 @@ export default function App() {
               setTranslatedPage(record);
             }
           } catch (err) {
-            if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) {
-              return;
-            }
             logDevError('app', err, `In-flight translation attach (page ${currentPage})`);
-            setTranslationError(err instanceof Error ? err.message : 'Translation failed.');
+            if (!cancelled) {
+              setTranslationError(err instanceof Error ? err.message : 'Translation failed.');
+            }
           } finally {
             if (!cancelled) {
               setIsTranslatingPage(false);
@@ -1164,7 +1343,14 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activeBookId, loadedPdf, currentPage, targetLang, activeTab, syncUpdatedBookInState]);
+  }, [activeBookId, loadedPdf, currentPage, targetLang, syncUpdatedBookInState]);
+
+  // Record this unique page toward today's Daily Reading Goal when actively reading without interrupting translations
+  useEffect(() => {
+    if (activeTab === 'reader' && activeBookId) {
+      setDailyReadingGoal(recordPageReadToday(activeBookId, currentPage));
+    }
+  }, [activeTab, activeBookId, currentPage]);
 
   // If AI capability resolves or device comes online while viewing a garbled/scanned page, auto-recover clean book text
   useEffect(() => {
@@ -1207,7 +1393,7 @@ export default function App() {
         p1,
       ] = await Promise.all([
         detectChapters(pdf),
-        extractHighResCoverFromPage1(pdf),
+        renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
         pdf.getPage(1),
       ]);
       const vp1 = p1.getViewport({ scale: 1.0 });
@@ -1225,9 +1411,6 @@ export default function App() {
         fileName: file.name,
         numPages: pdf.numPages,
         coverDataUrl: coverRes.dataUrl,
-        coverSource: 'page1',
-        coverWidth: coverRes.width,
-        coverHeight: coverRes.height,
         chapters,
         pdfData: buffer,
         addedAt: Date.now(),
@@ -1242,6 +1425,18 @@ export default function App() {
       await cacheBookForOffline(newBook).catch(() => {});
       const all = await listBooks();
       setBooks(all);
+
+      activeBookIdRef.current = newBook.id;
+      currentPageRef.current = startPage;
+      writeStorageItem(STORAGE_KEYS.activeBookId, newBook.id);
+      if (targetLangRef.current !== 'orig') {
+        autoHealRequestRef.current = makeTranslationKey(
+          newBook.id,
+          targetLangRef.current,
+          startPage
+        );
+        setAutoTranslateNonce((n) => n + 1);
+      }
 
       setLoadedPdf((prev) => {
         if (prev && prev !== pdf) prev.cleanup().catch(() => {});
@@ -1274,6 +1469,8 @@ export default function App() {
         if (fallback) {
           await openStoredBook(fallback).catch(() => {});
         } else {
+          activeBookIdRef.current = null;
+          writeStorageItem(STORAGE_KEYS.activeBookId, '');
           setActiveBook(null);
           setLoadedPdf(null);
         }
@@ -1548,7 +1745,7 @@ export default function App() {
           p1,
         ] = await Promise.all([
           detectChapters(pdf),
-          extractHighResCoverFromPage1(pdf),
+          renderPageToDataUrl(pdf, 1, 1.35, 'image/jpeg', 0.88),
           pdf.getPage(1),
         ]);
         const vp1 = p1.getViewport({ scale: 1.0 });
@@ -1575,9 +1772,6 @@ export default function App() {
           fileName,
           numPages: pdf.numPages,
           coverDataUrl: coverRes.dataUrl,
-          coverSource: 'page1',
-          coverWidth: coverRes.width,
-          coverHeight: coverRes.height,
           chapters,
           pdfData: buffer,
           addedAt: now,
@@ -1641,125 +1835,6 @@ export default function App() {
       openStoredBook,
       syncUpdatedBookInState,
     ]
-  );
-
-  // Extract Page 1 of a book's PDF at high resolution as an exact, watermark-free cover
-  const handleExtractPage1Cover = useCallback(
-    async (bookId: string): Promise<{ ok: boolean; message: string }> => {
-      try {
-        const stored = await getBook(bookId);
-        if (!stored) {
-          return { ok: false, message: 'Book record not found.' };
-        }
-
-        let pdfDoc: LoadedPdf | null = null;
-        let shouldCleanup = false;
-
-        if (activeBook?.id === bookId && loadedPdf) {
-          pdfDoc = loadedPdf;
-        } else {
-          const pdfBytes = await getBookPdfData(bookId);
-          if (pdfBytes && pdfBytes.byteLength > 0) {
-            pdfDoc = await loadPdfFromBuffer(pdfBytes);
-            shouldCleanup = true;
-          } else if (stored.sourceUrl) {
-            pdfDoc = await loadPdfFromUrl(stored.sourceUrl);
-            shouldCleanup = true;
-          }
-        }
-
-        if (!pdfDoc) {
-          return {
-            ok: false,
-            message: 'Open or download this book PDF first to extract Page 1 as cover.',
-          };
-        }
-
-        try {
-          const coverRes = await extractHighResCoverFromPage1(pdfDoc);
-          const updated: StoredBook = {
-            ...stored,
-            coverDataUrl: coverRes.dataUrl,
-            coverSource: 'page1',
-            coverWidth: coverRes.width,
-            coverHeight: coverRes.height,
-          };
-          await saveBook(updated);
-          syncUpdatedBookInState(stripBookBinary(updated));
-          return {
-            ok: true,
-            message: `Extracted exact Page 1 cover (${coverRes.width}×${coverRes.height}px).`,
-          };
-        } finally {
-          if (shouldCleanup) {
-            pdfDoc.cleanup().catch(() => {});
-          }
-        }
-      } catch (err) {
-        logDevError('app', err, 'Extract Page 1 Cover');
-        return {
-          ok: false,
-          message:
-            err instanceof Error
-              ? err.message
-              : 'Could not extract Page 1 from this PDF.',
-        };
-      }
-    },
-    [activeBook?.id, loadedPdf, syncUpdatedBookInState]
-  );
-
-  // Resolve and save the high-resolution, watermark-free official original publisher cover
-  const handleFindOfficialCover = useCallback(
-    async (bookId: string): Promise<{ ok: boolean; message: string }> => {
-      try {
-        const stored = await getBook(bookId);
-        if (!stored) {
-          return { ok: false, message: 'Book record not found.' };
-        }
-
-        const official = await fetchOfficialBookCover({
-          title: stored.title,
-          author: stored.author,
-          isbn: stored.discoveredBook?.isbn,
-        });
-
-        if (!official) {
-          return {
-            ok: false,
-            message:
-              'No exact high-resolution official cover was found — keeping the existing cover untouched.',
-          };
-        }
-
-        const updated: StoredBook = {
-          ...stored,
-          coverDataUrl: official.dataUrl,
-          coverSource: 'official',
-          coverWidth: official.width,
-          coverHeight: official.height,
-        };
-        await saveBook(updated);
-        syncUpdatedBookInState(stripBookBinary(updated));
-        const resLabel =
-          official.width && official.height ? ` (${official.width}×${official.height}px)` : '';
-        const srcLabel = official.source ? ` via ${official.source}` : '';
-        return {
-          ok: true,
-          message: `Applied official original cover${srcLabel}${resLabel}.`,
-        };
-      } catch (err) {
-        logDevError('app', err, 'Find Official Cover');
-        return {
-          ok: false,
-          message:
-            err instanceof Error
-              ? err.message
-              : 'Could not reach the official cover directory right now.',
-        };
-      }
-    },
-    [syncUpdatedBookInState]
   );
 
   // Toggle Bookmark for the active page (immutable activeBook update, serialized against race conditions)
@@ -1948,7 +2023,7 @@ export default function App() {
         if (inFlight) return inFlight;
 
         const existing = await getTranslation(book.id, lang, pageNum);
-        if (existing) return existing;
+        if (isTranslatedRecordValid(existing, lang)) return existing;
       }
 
       const task = (async (): Promise<TranslatedPageRecord> => {
@@ -1989,8 +2064,6 @@ export default function App() {
         return record;
       })();
 
-      // Prevent unhandledrejection on the shared map entry if the request is aborted
-      task.catch(() => {});
       inFlightTranslationsRef.current.set(key, task);
       setInFlightKeys((prev) => {
         const next = new Set(prev);
@@ -2052,6 +2125,14 @@ export default function App() {
   );
 
   const handleCancelPageTranslation = useCallback(() => {
+    if (activeBookIdRef.current) {
+      cancelledAutoKeyRef.current = makeTranslationKey(
+        activeBookIdRef.current,
+        targetLangRef.current,
+        currentPageRef.current
+      );
+    }
+    pendingModeRetranslateRef.current = null;
     pageTranslateAbortRef.current?.abort();
     pageTranslateAbortRef.current = null;
     setIsTranslatingPage(false);
@@ -2061,6 +2142,7 @@ export default function App() {
   const handleTranslateCurrentPage = useCallback(
     async (force = false) => {
       if (!activeBook || !loadedPdf) return;
+      cancelledAutoKeyRef.current = null;
       pageTranslateAbortRef.current?.abort();
       const controller = new AbortController();
       pageTranslateAbortRef.current = controller;
@@ -2140,6 +2222,108 @@ export default function App() {
     }
   }, [translationError, currentPage, targetLang, activeBook?.id]);
 
+  // Switch engine / AI style and immediately re-translate current page if active in Reader
+  const handleSelectEngineMode = useCallback(
+    (nextEngine: TranslationEngine, nextStyle?: TranslationStyle) => {
+      const resolvedStyle = nextStyle ?? translationStyle;
+      const modeChanged =
+        nextEngine !== engine || (nextEngine === 'ai' && resolvedStyle !== translationStyle);
+      setEngine(nextEngine);
+      if (nextStyle) {
+        setTranslationStyle(nextStyle);
+      }
+      if (activeBook && loadedPdf && activeTab === 'reader' && targetLang !== 'orig') {
+        cancelledAutoKeyRef.current = null;
+        const needsTranslation =
+          !translatedPage ||
+          translatedPage.lang !== targetLang ||
+          translatedPage.pageNumber !== currentPage ||
+          modeChanged;
+        if (needsTranslation) {
+          pendingModeRetranslateRef.current = `${activeBook.id}::${targetLang}::${currentPage}::${nextEngine}::${resolvedStyle}`;
+        }
+      }
+    },
+    [
+      activeBook,
+      activeTab,
+      currentPage,
+      engine,
+      loadedPdf,
+      setEngine,
+      setTranslationStyle,
+      targetLang,
+      translatedPage,
+      translationStyle,
+    ]
+  );
+
+  useEffect(() => {
+    if (!activeBook || !loadedPdf || activeTab !== 'reader' || targetLang === 'orig') return;
+    if (!isOnline || batchProgress) return;
+    const expectedModeKey = `${activeBook.id}::${targetLang}::${currentPage}::${engine}::${translationStyle}`;
+    if (pendingModeRetranslateRef.current !== expectedModeKey) return;
+    pendingModeRetranslateRef.current = null;
+    void handleTranslateCurrentPage(true);
+  }, [
+    activeBook,
+    activeTab,
+    batchProgress,
+    currentPage,
+    engine,
+    handleTranslateCurrentPage,
+    isOnline,
+    loadedPdf,
+    targetLang,
+    translationStyle,
+  ]);
+
+  // Auto-translate when the user opens a page, switches target language, or heals an invalid cached page
+  useEffect(() => {
+    if (!activeBook || !loadedPdf || activeTab !== 'reader' || targetLang === 'orig') return;
+    if (!isOnline || isTranslatingPage || batchProgress) return;
+    const expectedKey = makeTranslationKey(activeBook.id, targetLang, currentPage);
+    if (autoHealRequestRef.current !== expectedKey) return;
+    if (cacheCheckedKey !== expectedKey) return;
+
+    if (cancelledAutoKeyRef.current === expectedKey) {
+      autoHealRequestRef.current = null;
+      return;
+    }
+
+    if (
+      translatedPage &&
+      translatedPage.lang === targetLang &&
+      translatedPage.pageNumber === currentPage &&
+      isTranslatedRecordValid(translatedPage, targetLang)
+    ) {
+      autoHealRequestRef.current = null;
+      return;
+    }
+
+    if (!parsedPage || parsedPage.pageNumber !== currentPage) return;
+    if (parsedPage.isBlank || parsedPage.blocks.length === 0) {
+      autoHealRequestRef.current = null;
+      return;
+    }
+    autoHealRequestRef.current = null;
+    void handleTranslateCurrentPage(true);
+  }, [
+    autoTranslateNonce,
+    cacheCheckedKey,
+    activeBook,
+    loadedPdf,
+    activeTab,
+    targetLang,
+    currentPage,
+    isOnline,
+    isTranslatingPage,
+    batchProgress,
+    translatedPage,
+    parsedPage,
+    handleTranslateCurrentPage,
+  ]);
+
   // Background Auto-Translate & Auto-Save for the next page when the user reaches the end of the current page
   const prefetchNextPage = useCallback(
     async (pageToPrefetch: number) => {
@@ -2150,7 +2334,7 @@ export default function App() {
       if (inFlightTranslationsRef.current.has(key)) return;
 
       const existing = await getTranslation(activeBook.id, targetLang, pageToPrefetch);
-      if (existing) {
+      if (isTranslatedRecordValid(existing, targetLang)) {
         commitSavedTranslationToState(existing);
         return;
       }
@@ -2344,7 +2528,7 @@ export default function App() {
       );
       for (let i = 0; i < allPages.length; i++) {
         const existing = existingList[i];
-        if (existing) {
+        if (isTranslatedRecordValid(existing, lang)) {
           collected.set(allPages[i], existing);
         } else {
           missingPages.push(allPages[i]);
@@ -2662,20 +2846,25 @@ export default function App() {
             remainingToRecover = stillFailed;
           }
 
-          // Final safeguard: if a page is still unreachable after all retries, save original fallback blocks so export can still reach 100%
-          if (remainingToRecover.length > 0 && !batchCancelRef.current) {
-            const fallbackRecords: TranslatedPageRecord[] = remainingToRecover.map((p) => ({
-              key: makeTranslationKey(book.id, lang, p.pageNumber),
-              bookId: book.id,
-              pageNumber: p.pageNumber,
-              lang,
-              engine: 'free',
-              blocks: p.blocks.map((b) => ({ ...b, translatedText: b.text })),
-              figures: p.figures,
-              imageExplanations: [],
-              updatedAt: Date.now(),
-            }));
-            await persistBatchRecords(fallbackRecords);
+          // Final safeguard: never poison IndexedDB with untranslated fallback text; only include in memory for PDF export if explicitly exporting
+          if (
+            remainingToRecover.length > 0 &&
+            !batchCancelRef.current &&
+            options.autoDownloadPdfOptions
+          ) {
+            for (const p of remainingToRecover) {
+              collected.set(p.pageNumber, {
+                key: makeTranslationKey(book.id, lang, p.pageNumber),
+                bookId: book.id,
+                pageNumber: p.pageNumber,
+                lang,
+                engine: 'free',
+                blocks: p.blocks.map((b) => ({ ...b, translatedText: b.text })),
+                figures: p.figures,
+                imageExplanations: [],
+                updatedAt: Date.now(),
+              });
+            }
           }
         } else {
           // Smart AI Engine: 3-way parallel worker pool with per-page retries & immediate IndexedDB auto-save
@@ -2738,24 +2927,29 @@ export default function App() {
             }
           }
 
-          // Final safeguard for Smart AI: save original fallback blocks for any page still unreachable so PDF export still completes at 100%
+          // Final safeguard for Smart AI: never poison IndexedDB with untranslated fallback text; only include in memory for PDF export if explicitly exporting
           const unresolvedAiPages = missingPages.filter((p) => !collected.has(p));
-          if (unresolvedAiPages.length > 0 && !batchCancelRef.current) {
+          if (
+            unresolvedAiPages.length > 0 &&
+            !batchCancelRef.current &&
+            options.autoDownloadPdfOptions
+          ) {
             const parsedFallbacks = await Promise.all(
               unresolvedAiPages.map((pNum) => loadParsedPageSafe(pNum))
             );
-            const fallbackRecords: TranslatedPageRecord[] = parsedFallbacks.map((p) => ({
-              key: makeTranslationKey(book.id, lang, p.pageNumber),
-              bookId: book.id,
-              pageNumber: p.pageNumber,
-              lang,
-              engine: 'ai',
-              blocks: p.blocks.map((b) => ({ ...b, translatedText: b.text })),
-              figures: p.figures,
-              imageExplanations: [],
-              updatedAt: Date.now(),
-            }));
-            await persistBatchRecords(fallbackRecords);
+            for (const p of parsedFallbacks) {
+              collected.set(p.pageNumber, {
+                key: makeTranslationKey(book.id, lang, p.pageNumber),
+                bookId: book.id,
+                pageNumber: p.pageNumber,
+                lang,
+                engine: 'ai',
+                blocks: p.blocks.map((b) => ({ ...b, translatedText: b.text })),
+                figures: p.figures,
+                imageExplanations: [],
+                updatedAt: Date.now(),
+              });
+            }
           }
         }
 
@@ -2831,113 +3025,68 @@ export default function App() {
     [handleFastTranslateRange]
   );
 
-  // Clear any unsaved OCR verification panel when switching books or pages
-  useEffect(() => {
-    setPendingOcrReview(null);
-  }, [activeBook?.id, currentPage]);
+  // Run multilingual OCR (AI Vision first when online, Tesseract fallback) on current page
+  const handleRunOcr = useCallback(async () => {
+    if (!activeBook || !loadedPdf || isRunningOcr) return;
+    const targetPage = currentPage;
+    const bookIdAtStart = activeBook.id;
+    const baseOriginal = parsedPage;
 
-  // Run multilingual OCR (AI Vision first when online, Tesseract fallback) on current page and stage for review
-  const handleRunOcr = useCallback(
-    async (opts?: { highRes?: boolean }) => {
-      if (!activeBook || !loadedPdf || isRunningOcr) return;
-      const targetPage = currentPage;
-      const bookIdAtStart = activeBook.id;
-      const dpiScale = opts?.highRes ? 2.6 : 2.0;
-      const baseOriginal =
-        pendingOcrReview && pendingOcrReview.pageNumber === targetPage
-          ? pendingOcrReview.originalPage
-          : parsedPage;
-      const prevRunCount =
-        pendingOcrReview && pendingOcrReview.pageNumber === targetPage
-          ? pendingOcrReview.runCount
-          : 0;
-
-      setIsRunningOcr(true);
-      setOcrProgress(4);
-      setOcrStage('Preparing page for multilingual OCR…');
-      setTranslationError(null);
-      try {
-        const ocrParsed = await runClientOcrOnPage(
-          loadedPdf,
-          targetPage,
-          ({ progress, stage }) => {
-            setOcrProgress(progress);
-            setOcrStage(stage);
-          },
-          {
-            scale: dpiScale,
-            scriptMode: ocrScriptModeRef.current,
-            preferAiVision: aiAvailableRef.current,
-          }
-        );
-        const mergedOcrPage: ParsedPage = {
-          ...ocrParsed,
-          figures: baseOriginal?.figures ?? ocrParsed.figures,
-        };
-        if (activeBookIdRef.current === bookIdAtStart && currentPageRef.current === targetPage) {
-          setPendingOcrReview({
-            pageNumber: targetPage,
-            originalPage: baseOriginal,
-            ocrPage: mergedOcrPage,
-            runCount: prevRunCount + 1,
-            dpiScale,
-            completedAt: Date.now(),
-          });
-          const engineLabel =
-            mergedOcrPage.ocrEngine === 'ai-vision' ? 'AI Vision OCR' : 'Offline OCR';
-          const langTag = mergedOcrPage.detectedLang ? ` · ${mergedOcrPage.detectedLang}` : '';
+    setIsRunningOcr(true);
+    setOcrProgress(4);
+    setOcrStage('Preparing page for multilingual OCR…');
+    setTranslationError(null);
+    try {
+      const ocrParsed = await runClientOcrOnPage(
+        loadedPdf,
+        targetPage,
+        ({ progress, stage }) => {
+          setOcrProgress(progress);
+          setOcrStage(stage);
+        },
+        {
+          scale: 2.0,
+          scriptMode: ocrScriptModeRef.current,
+          preferAiVision: aiAvailableRef.current,
+        }
+      );
+      const mergedOcrPage: ParsedPage = {
+        ...ocrParsed,
+        figures: baseOriginal?.figures ?? ocrParsed.figures,
+      };
+      if (activeBookIdRef.current === bookIdAtStart && currentPageRef.current === targetPage) {
+        await saveParsedPage(bookIdAtStart, mergedOcrPage);
+        setParsedPage(mergedOcrPage);
+        const hadTranslationOnPage = translatedPage?.pageNumber === mergedOcrPage.pageNumber;
+        if (hadTranslationOnPage || targetLang === 'orig') {
+          setTranslatedPage(null);
           setAppBanner(
-            `${engineLabel} pass #${prevRunCount + 1} ready for Page ${targetPage} (${mergedOcrPage.blocks.length} blocks${langTag}). Verify against the PDF before saving.`
+            `Saved ${mergedOcrPage.detectedLang || 'OCR'} text for Page ${mergedOcrPage.pageNumber} (${mergedOcrPage.blocks.length} blocks). Refreshing reader view…`
+          );
+          void handleTranslateCurrentPage(true);
+        } else {
+          setAppBanner(
+            `Saved ${mergedOcrPage.detectedLang || 'OCR'} text for Page ${mergedOcrPage.pageNumber} (${mergedOcrPage.blocks.length} blocks).`
           );
         }
-      } catch (err) {
-        logDevError('app', err, `OCR pass on page ${targetPage}`);
-        setAppBanner(err instanceof Error ? `OCR failed: ${err.message}` : 'OCR failed.');
-      } finally {
-        setIsRunningOcr(false);
-        setOcrStage('');
       }
-    },
-    [activeBook, loadedPdf, isRunningOcr, currentPage, pendingOcrReview, parsedPage]
-  );
-
-  const handleRunOcrStandard = useCallback(() => {
-    void handleRunOcr({ highRes: false });
-  }, [handleRunOcr]);
-
-  const handleRerunOcr = useCallback(
-    (highRes: boolean) => {
-      void handleRunOcr({ highRes });
-    },
-    [handleRunOcr]
-  );
-
-  const handleSaveOcrReview = useCallback(async () => {
-    if (!activeBook || !pendingOcrReview) return;
-    const savedPage = pendingOcrReview.ocrPage;
-    await saveParsedPage(activeBook.id, savedPage);
-    setParsedPage(savedPage);
-    setPendingOcrReview(null);
-    const hadTranslationOnPage = translatedPage?.pageNumber === savedPage.pageNumber;
-    if (hadTranslationOnPage || targetLang === 'orig') {
-      setTranslatedPage(null);
-      setAppBanner(
-        `Saved ${savedPage.detectedLang || 'book'} text for Page ${savedPage.pageNumber}. Refreshing reader view…`
-      );
-      void handleTranslateCurrentPage(true);
-    } else {
-      setAppBanner(
-        `Saved ${savedPage.detectedLang || 'OCR'} text for Page ${savedPage.pageNumber} (${savedPage.blocks.length} blocks). Click Translate to translate this exact text.`
-      );
+    } catch (err) {
+      logDevError('app', err, `OCR pass on page ${targetPage}`);
+      setAppBanner(err instanceof Error ? `OCR failed: ${err.message}` : 'OCR failed.');
+    } finally {
+      setIsRunningOcr(false);
+      setOcrStage('');
     }
-  }, [activeBook, pendingOcrReview, translatedPage, targetLang, handleTranslateCurrentPage]);
-
-  const handleKeepOriginalOcr = useCallback(() => {
-    if (!pendingOcrReview) return;
-    const pg = pendingOcrReview.pageNumber;
-    setPendingOcrReview(null);
-    setAppBanner(`Kept original extracted text for Page ${pg}.`);
-  }, [pendingOcrReview]);
+  }, [
+    activeBook,
+    loadedPdf,
+    isRunningOcr,
+    currentPage,
+    parsedPage,
+    translatedPage,
+    targetLang,
+    handleTranslateCurrentPage,
+  ]);
 
   // Inline edit of a translated block -> persists to IndexedDB immediately and re-anchors any text highlights
   const handleUpdateBlockText = useCallback(
@@ -3284,20 +3433,27 @@ export default function App() {
     ) {
       return;
     }
+    const expectedCacheKey = makeTranslationKey(activeBook.id, targetLang, currentPage);
+    if (cacheCheckedKey !== expectedCacheKey) return;
     if (!parsedPage || parsedPage.pageNumber !== currentPage) return;
 
     const { action, sentenceIndex = 0, narrationSource: preferredSource } = pendingPostLoadAction;
     setPendingPostLoadAction(null);
 
+    const hasCurrentTranslation = Boolean(
+      translatedPage &&
+        translatedPage.bookId === activeBook.id &&
+        translatedPage.lang === targetLang &&
+        translatedPage.pageNumber === currentPage &&
+        isTranslatedRecordValid(translatedPage, targetLang)
+    );
+
     if (action === 'translate') {
-      if (!translatedPage) {
+      if (targetLang !== 'orig' && !hasCurrentTranslation && !parsedPage.isBlank && parsedPage.blocks.length > 0) {
         handleTranslateCurrentPage(false);
       }
     } else if (action === 'listen') {
-      const hasCurrentTranslation = Boolean(
-        translatedPage && translatedPage.pageNumber === currentPage
-      );
-      if (preferredSource === 'original') {
+      if (preferredSource === 'original' || targetLang === 'orig') {
         setNarrationSource('original');
         setTimeout(
           () => audiobookControlRef.current?.playFromSentence(sentenceIndex, currentPage),
@@ -3309,7 +3465,7 @@ export default function App() {
           () => audiobookControlRef.current?.playFromSentence(sentenceIndex, currentPage),
           80
         );
-      } else if (preferredSource === 'translated' && isOnline && !parsedPage.isBlank) {
+      } else if (isOnline && !parsedPage.isBlank && parsedPage.blocks.length > 0) {
         setNarrationSource('translated');
         setTimeout(
           () => audiobookControlRef.current?.playFromSentence(sentenceIndex, currentPage),
@@ -3330,6 +3486,8 @@ export default function App() {
     parsedPage,
     translatedPage,
     currentPage,
+    targetLang,
+    cacheCheckedKey,
     isOnline,
     handleTranslateCurrentPage,
   ]);
@@ -3399,29 +3557,13 @@ export default function App() {
     void handleTranslateCurrentPage(false);
   }, [handleTranslateCurrentPage]);
 
-  const handleToggleAutoPlayOnPageSwitch = useCallback(() => {
-    setAutoPlayOnPageSwitch((prev) => {
-      const next = !prev;
-      if (next) {
-        audiobookControlRef.current?.unlockAudio();
-      }
-      return next;
-    });
-  }, []);
-
   const handleSelectReaderPage = useCallback((page: number) => {
-    if (autoPlayOnPageSwitchRef.current) {
-      audiobookControlRef.current?.unlockAudio();
-    }
     setCurrentPage(page);
   }, []);
 
   const handleGoToNextPage = useCallback(() => {
     const targetBook = activeBookRef.current;
     if (!targetBook) return;
-    if (autoPlayOnPageSwitchRef.current) {
-      audiobookControlRef.current?.unlockAudio();
-    }
     setCurrentPage((p) =>
       p >= targetBook.numPages ? p : Math.min(targetBook.numPages, p + 1)
     );
@@ -3536,14 +3678,6 @@ export default function App() {
   const activeBookBookmarks = activeBook?.bookmarks ?? EMPTY_BOOKMARKS;
   const isCurrentPageBookmarked = activeBookBookmarks.includes(currentPage);
 
-  const activePendingOcrReview = useMemo(
-    () =>
-      pendingOcrReview && pendingOcrReview.pageNumber === currentPage
-        ? pendingOcrReview
-        : null,
-    [pendingOcrReview, currentPage]
-  );
-
   const handleSummarizeCurrentChapter = useMemo(
     () => (currentChapter ? () => handleSummarizeChapter(currentChapter) : undefined),
     [currentChapter, handleSummarizeChapter]
@@ -3566,6 +3700,106 @@ export default function App() {
   const handleGoToDiscover = useCallback(() => setActiveTab('discover'), []);
   const handleGoToQuran = useCallback(() => setActiveTab('quran'), []);
   const handleGoToReader = useCallback(() => setActiveTab('reader'), []);
+
+  const handleExtractPage1Cover = useCallback(
+    async (bookId: string): Promise<{ ok: boolean; message: string }> => {
+      const targetBook = booksRef.current.find((b) => b.id === bookId) ?? activeBook;
+      if (!targetBook) {
+        return { ok: false, message: 'Book record not found.' };
+      }
+
+      let tempPdf: LoadedPdf | null = null;
+      try {
+        let pdfToUse: LoadedPdf | null =
+          activeBook?.id === bookId && loadedPdf ? loadedPdf : null;
+
+        if (!pdfToUse) {
+          let buffer: ArrayBuffer | null =
+            targetBook.pdfData && targetBook.pdfData.byteLength > 0
+              ? targetBook.pdfData
+              : null;
+          if (!buffer && targetBook.hasLocalPdf) {
+            buffer = (await getBookPdfData(bookId)) ?? null;
+          }
+          if (!buffer) {
+            buffer = await getCachedBookBufferFromSW(targetBook);
+          }
+          if (buffer && buffer.byteLength > 0) {
+            tempPdf = await loadPdfFromBuffer(buffer);
+            pdfToUse = tempPdf;
+          } else if (targetBook.sourceUrl) {
+            tempPdf = await loadPdfFromUrl(targetBook.sourceUrl);
+            pdfToUse = tempPdf;
+          } else if (targetBook.discoveredBook) {
+            const hydrated = await hydrateDiscoveredBookPdf(targetBook);
+            pdfToUse = hydrated.pdf;
+            tempPdf = hydrated.pdf;
+          }
+        }
+
+        if (!pdfToUse) {
+          return { ok: false, message: 'Open the book once to extract Page 1 cover.' };
+        }
+
+        const rendered = await renderPageToDataUrl(pdfToUse, 1, 1.5, 'image/jpeg', 0.9);
+        const updated = await updateBookProgress(bookId, {
+          coverDataUrl: rendered.dataUrl,
+          coverSource: 'page1',
+          coverWidth: rendered.width,
+          coverHeight: rendered.height,
+        });
+        if (updated) {
+          syncUpdatedBookInState(updated);
+        }
+        return { ok: true, message: 'Extracted Page 1 cover.' };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Could not extract Page 1 cover.',
+        };
+      } finally {
+        if (tempPdf) {
+          tempPdf.cleanup().catch(() => {});
+        }
+      }
+    },
+    [activeBook, loadedPdf, hydrateDiscoveredBookPdf, syncUpdatedBookInState]
+  );
+
+  const handleFindOfficialCover = useCallback(
+    async (bookId: string): Promise<{ ok: boolean; message: string }> => {
+      const targetBook = booksRef.current.find((b) => b.id === bookId) ?? activeBook;
+      if (!targetBook) {
+        return { ok: false, message: 'Book record not found.' };
+      }
+      try {
+        const official = await fetchOfficialBookCover({
+          title: targetBook.title,
+          author: targetBook.author,
+          isbn: targetBook.discoveredBook?.isbn,
+        });
+        if (!official) {
+          return { ok: false, message: 'No official publisher cover found for this title.' };
+        }
+        const updated = await updateBookProgress(bookId, {
+          coverDataUrl: official.dataUrl,
+          coverSource: 'official',
+          coverWidth: official.width,
+          coverHeight: official.height,
+        });
+        if (updated) {
+          syncUpdatedBookInState(updated);
+        }
+        return { ok: true, message: 'Updated with official original cover.' };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : 'Official cover lookup failed.',
+        };
+      }
+    },
+    [activeBook, syncUpdatedBookInState]
+  );
   const isActiveBookQuran = useMemo(
     () =>
       looksLikeQuranBook(
@@ -3591,9 +3825,6 @@ export default function App() {
   const handleCloseMobileChapters = useCallback(() => setMobileChaptersOpen(false), []);
 
   const handleMobileDrawerSelectPage = useCallback((p: number) => {
-    if (autoPlayOnPageSwitchRef.current) {
-      audiobookControlRef.current?.unlockAudio();
-    }
     setCurrentPage(p);
     setMobileChaptersOpen(false);
   }, []);
@@ -3624,9 +3855,6 @@ export default function App() {
   );
 
   const handleMobileTabSelectPage = useCallback((p: number) => {
-    if (autoPlayOnPageSwitchRef.current) {
-      audiobookControlRef.current?.unlockAudio();
-    }
     setCurrentPage(p);
     setMobilePane('translated');
   }, []);
@@ -3661,8 +3889,14 @@ export default function App() {
     );
   }, []);
 
+  const isReaderFullscreen = activeTab === 'reader' && Boolean(activeBook);
+
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#090908] text-stone-900 sepia:text-[#3B2F23] dark:text-stone-100">
+    <div
+      className={`w-full max-w-full overflow-x-clip flex flex-col bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#090908] text-stone-900 sepia:text-[#3B2F23] dark:text-stone-100 ${
+        isReaderFullscreen ? 'min-h-dvh lg:h-dvh lg:overflow-hidden' : 'min-h-dvh'
+      }`}
+    >
       {/* Top 3-Zone Navigation Bar */}
       <TopBar
         activeTab={activeTab}
@@ -3698,8 +3932,8 @@ export default function App() {
 
       {/* Reader Workspace Utility Bar */}
       {activeTab === 'reader' && (
-        <div className="no-print w-full border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#F5F3EE] sepia:bg-[#ECE2CA] dark:bg-[#141312]">
-          <div className="w-full max-w-[1680px] mx-auto px-2.5 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="no-print shrink-0 w-full border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#F5F3EE] sepia:bg-[#ECE2CA] dark:bg-[#141312]">
+          <div className="w-full px-2.5 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2">
             {/* Left controls: Sidebar toggle + Language + Engine */}
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full">
               <button
@@ -3724,7 +3958,21 @@ export default function App() {
                 <select
                   aria-label="Target translation language"
                   value={targetLang}
-                  onChange={(e) => setTargetLang(e.target.value as LanguageCode)}
+                  onChange={(e) => {
+                    const nextLang = e.target.value as LanguageCode;
+                    cancelledAutoKeyRef.current = null;
+                    if (activeBook && nextLang !== 'orig') {
+                      autoHealRequestRef.current = makeTranslationKey(
+                        activeBook.id,
+                        nextLang,
+                        currentPage
+                      );
+                      setAutoTranslateNonce((n) => n + 1);
+                    } else {
+                      autoHealRequestRef.current = null;
+                    }
+                    setTargetLang(nextLang);
+                  }}
                   className="h-8 max-w-[136px] sm:max-w-none px-2 sm:px-2.5 rounded border border-stone-300 dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] text-xs font-medium text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-700 cursor-pointer truncate"
                 >
                   {LANGUAGES.map((l) => (
@@ -3735,11 +3983,11 @@ export default function App() {
                 </select>
               </div>
 
-              {/* Engine & Style Selector (Free Open + AI Tutor + AI Faithful) */}
+              {/* Engine & Style Selector (Free Open + AI Expert + AI Tutor) */}
               <div className="inline-flex rounded border border-stone-300 dark:border-stone-700 bg-white sepia:bg-[#FBF6E9] dark:bg-[#1F1E1B] p-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setEngine('free')}
+                  onClick={() => handleSelectEngineMode('free')}
                   className={`h-7 px-2 sm:px-2.5 rounded-sm text-[11px] sm:text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     engine === 'free'
                       ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
@@ -3750,10 +3998,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setEngine('ai');
-                    setTranslationStyle('faithful');
-                  }}
+                  onClick={() => handleSelectEngineMode('ai', 'faithful')}
                   title={
                     aiAvailable
                       ? 'Expert Translator: immediate, exact translation into the target language without altering meaning or adding commentary'
@@ -3770,13 +4015,10 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setEngine('ai');
-                    setTranslationStyle('tutor');
-                  }}
+                  onClick={() => handleSelectEngineMode('ai', 'tutor')}
                   title={
                     aiAvailable
-                      ? 'AI Tutor: conversational translation with simple explanations and everyday examples'
+                      ? 'AI Tutor: conversational translation with everyday Indian examples for complex concepts'
                       : 'Requires GEMINI_API_KEY in Settings > Secrets'
                   }
                   className={`inline-flex items-center gap-1 h-7 px-2 sm:px-2.5 rounded-sm text-[11px] sm:text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
@@ -3956,10 +4198,7 @@ export default function App() {
                       <div className="grid grid-cols-2 gap-1.5 text-xs font-medium">
                         <button
                           type="button"
-                          onClick={() => {
-                            setEngine('ai');
-                            setTranslationStyle('faithful');
-                          }}
+                          onClick={() => handleSelectEngineMode('ai', 'faithful')}
                           className={`h-8 rounded border transition-colors cursor-pointer ${
                             translationStyle === 'faithful'
                               ? 'border-amber-700 bg-amber-700 text-white'
@@ -3970,17 +4209,14 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setEngine('ai');
-                            setTranslationStyle('tutor');
-                          }}
+                          onClick={() => handleSelectEngineMode('ai', 'tutor')}
                           className={`h-8 rounded border transition-colors cursor-pointer ${
                             translationStyle === 'tutor'
                               ? 'border-amber-700 bg-amber-700 text-white'
                               : 'border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800'
                           }`}
                         >
-                          Tutor Mode
+                          Expert Tutor
                         </button>
                       </div>
                       <div className="space-y-1.5">
@@ -4138,7 +4374,12 @@ export default function App() {
                   <button
                     type="button"
                     disabled={!activeBook || isTranslatingPage}
-                    onClick={() => handleTranslateCurrentPage(false)}
+                    onClick={() => handleTranslateCurrentPage(Boolean(translatedPage))}
+                    title={
+                      translatedPage
+                        ? 'Click to re-translate this page fresh'
+                        : `Translate page ${currentPage}`
+                    }
                     className="inline-flex items-center gap-1.5 h-8 px-3 rounded text-xs font-medium bg-amber-700 hover:bg-amber-800 text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
                   >
                     {isTranslatingPage ? (
@@ -4345,6 +4586,8 @@ export default function App() {
             onExtractPage1Cover={handleExtractPage1Cover}
             onFindOfficialCover={handleFindOfficialCover}
             onGoToReader={handleGoToReader}
+            onGoToDiscover={handleGoToDiscover}
+            onUploadPdf={handleUploadPdf}
           />
         ) : !activeBook ? (
           isLoadingActivePdf ? (
@@ -4371,17 +4614,12 @@ export default function App() {
           )
         ) : (
           /* Split-Screen Desktop / Tabbed Mobile Reader with Visual Chapter Progress Tracker */
-          <div className="flex-1 flex flex-col min-h-0 min-h-[calc(100dvh-190px)] lg:h-[calc(100vh-160px)] w-full max-w-full">
+          <div className="flex-1 flex flex-col min-h-[65dvh] lg:min-h-0 w-full max-w-full">
             {chapterReadingEstimate && (
               <ChapterProgressTracker
                 estimate={chapterReadingEstimate}
                 readingSpeed={readingSpeed}
                 currentPageScrollProgress={readerScrollProgress}
-                bookAuthor={activeBook.author}
-                bookPublicationDate={
-                  activeBook.publicationDate ||
-                  (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
-                }
                 onSelectPage={handleSelectReaderPage}
                 onResetReadingSpeed={handleResetReadingSpeed}
               />
@@ -4393,11 +4631,6 @@ export default function App() {
                 <Profiler id="ChapterSidebar" onRender={onChapterSidebarProfile}>
                   <ChapterSidebar
                     bookTitle={activeBook.title}
-                    bookAuthor={activeBook.author}
-                    bookPublicationDate={
-                      activeBook.publicationDate ||
-                      (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
-                    }
                     numPages={activeBook.numPages}
                     chapters={activeBook.chapters}
                     currentPage={currentPage}
@@ -4426,11 +4659,6 @@ export default function App() {
                 <div className="w-80 max-w-[85vw] h-full shadow-2xl">
                   <ChapterSidebar
                     bookTitle={activeBook.title}
-                    bookAuthor={activeBook.author}
-                    bookPublicationDate={
-                      activeBook.publicationDate ||
-                      (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
-                    }
                     numPages={activeBook.numPages}
                     chapters={activeBook.chapters}
                     currentPage={currentPage}
@@ -4461,7 +4689,7 @@ export default function App() {
             )}
 
             {/* Split Reader Area */}
-            <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 min-w-0 h-full overflow-hidden">
+            <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 min-w-0 min-h-0 h-full overflow-hidden">
               {/* Left Pane: Original PDF */}
               <div
                 className={`h-full overflow-hidden border-r border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 ${
@@ -4477,16 +4705,12 @@ export default function App() {
                     numPages={activeBook.numPages}
                     figureCount={parsedPage?.figures.length ?? 0}
                     onChangePage={handleSelectReaderPage}
-                    onRunOcr={handleRunOcrStandard}
-                    onRerunOcr={handleRerunOcr}
-                    onSaveOcrReview={handleSaveOcrReview}
-                    onKeepOriginalOcr={handleKeepOriginalOcr}
+                    onRunOcr={handleRunOcr}
                     isRunningOcr={isRunningOcr}
                     ocrProgress={ocrProgress}
                     ocrStage={ocrStage}
                     ocrScriptMode={ocrScriptMode}
                     onChangeOcrScriptMode={setOcrScriptMode}
-                    pendingOcrReview={activePendingOcrReview}
                     onReachPageEnd={handleReachPageEnd}
                     onPageScrollProgress={handlePageScrollProgress}
                     isVisible={isDesktopViewport || mobilePane === 'pdf'}
@@ -4522,7 +4746,7 @@ export default function App() {
                     onTranslatePage={handleTranslateCurrentPage}
                     onCancelTranslation={handleCancelPageTranslation}
                     onTranslateChapter={handleTranslateChapter}
-                    onRunOcr={handleRunOcrStandard}
+                    onRunOcr={handleRunOcr}
                     isRunningOcr={isRunningOcr}
                     onUpdateBlockText={handleUpdateBlockText}
                     onUpdateHighlights={handleUpdatePageHighlights}
@@ -4540,8 +4764,6 @@ export default function App() {
                     chapters={activeBook.chapters}
                     bookTranslations={bookTranslations}
                     onSelectPage={handleSelectReaderPage}
-                    autoPlayOnPageSwitch={autoPlayOnPageSwitch}
-                    onToggleAutoPlayOnPageSwitch={handleToggleAutoPlayOnPageSwitch}
                   />
                 </Profiler>
               </div>
@@ -4551,11 +4773,6 @@ export default function App() {
                 <div className="lg:hidden h-full overflow-hidden">
                   <ChapterSidebar
                     bookTitle={activeBook.title}
-                    bookAuthor={activeBook.author}
-                    bookPublicationDate={
-                      activeBook.publicationDate ||
-                      (activeBook.publicationYear ? String(activeBook.publicationYear) : undefined)
-                    }
                     numPages={activeBook.numPages}
                     chapters={activeBook.chapters}
                     currentPage={currentPage}
@@ -4593,7 +4810,6 @@ export default function App() {
             isOnline={isOnline}
             pageNumber={currentPage}
             numPages={activeBook.numPages}
-            autoPlayOnPageSwitch={autoPlayOnPageSwitch}
             currentChapter={currentChapter}
             chapterPageWordCounts={chapterPageWordCounts}
             targetLang={targetLang}

@@ -102,8 +102,6 @@ interface TranslatedReaderPaneProps {
   chapters?: ChapterItem[];
   bookTranslations?: TranslatedPageRecord[];
   onSelectPage?: (page: number) => void;
-  autoPlayOnPageSwitch?: boolean;
-  onToggleAutoPlayOnPageSwitch?: () => void;
 }
 
 type StreamItem =
@@ -723,8 +721,6 @@ const TranslatedReaderPaneInner: React.FC<TranslatedReaderPaneProps> = ({
   chapters = EMPTY_CHAPTERS,
   bookTranslations = EMPTY_TRANSLATIONS,
   onSelectPage,
-  autoPlayOnPageSwitch = false,
-  onToggleAutoPlayOnPageSwitch,
 }) => {
   const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -1820,9 +1816,9 @@ const TranslatedReaderPaneInner: React.FC<TranslatedReaderPaneProps> = ({
   return (
     <section className="flex flex-col h-full bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#0D0D0C] min-w-0 max-w-full overflow-hidden">
       {/* Pane Sub-Header */}
-      <div className="relative z-20 px-3 sm:px-4 h-11 border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#FAF9F5] sepia:bg-[#EFE5CE] dark:bg-[#141312] flex items-center justify-between gap-2 sm:gap-3 shrink-0 min-w-0">
+      <div className="relative z-20 px-4 sm:px-5 h-12 border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#FAF9F5] sepia:bg-[#EFE5CE] dark:bg-[#161513] flex items-center justify-between gap-3 shrink-0 min-w-0">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-semibold uppercase tracking-wider text-stone-500 dark:text-stone-400 whitespace-nowrap">
+          <span className="text-xs font-semibold tracking-tight text-stone-800 sepia:text-[#33271B] dark:text-stone-200 whitespace-nowrap">
             {langOption.name} Edition
           </span>
           <span className="text-xs text-stone-400 dark:text-stone-500 truncate">
@@ -1833,58 +1829,14 @@ const TranslatedReaderPaneInner: React.FC<TranslatedReaderPaneProps> = ({
               ·{' '}
               {translatedPage.engine === 'ai'
                 ? translatedPage.translationStyle === 'tutor'
-                  ? 'Smart AI · Tutor'
-                  : 'Smart AI · Expert'
+                  ? 'AI Tutor'
+                  : 'AI Expert'
                 : 'Free Open'}
             </span>
           )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {onToggleAutoPlayOnPageSwitch && (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={autoPlayOnPageSwitch}
-              onClick={onToggleAutoPlayOnPageSwitch}
-              className={`inline-flex items-center gap-1.5 h-7 pl-2 pr-1.5 rounded-full text-xs font-semibold border transition-all duration-150 cursor-pointer whitespace-nowrap backdrop-blur-md ${
-                autoPlayOnPageSwitch
-                  ? 'bg-amber-700/95 dark:bg-amber-600/95 text-white border-amber-600 dark:border-amber-500 shadow-md shadow-amber-900/20 hover:bg-amber-800 dark:hover:bg-amber-500'
-                  : 'bg-white/95 sepia:bg-[#FBF6E9]/95 dark:bg-[#1E1D1B]/95 text-stone-700 sepia:text-[#3B2F23] dark:text-stone-200 border-stone-300/90 sepia:border-[#D4C4A2] dark:border-stone-700 shadow-sm hover:shadow hover:border-amber-600/50 dark:hover:border-amber-500/50'
-              }`}
-              title={
-                autoPlayOnPageSwitch
-                  ? 'Auto-Play ON — automatically plays audiobook narration when switching to a new translated page'
-                  : 'Auto-Play OFF — enable to automatically play audiobook narration when switching to a new translated page'
-              }
-            >
-              <Volume2
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  autoPlayOnPageSwitch
-                    ? isSpeaking
-                      ? 'animate-pulse text-amber-100'
-                      : 'text-white'
-                    : 'text-amber-700 dark:text-amber-500'
-                }`}
-              />
-              <span>Auto-Play</span>
-              <span
-                aria-hidden="true"
-                className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
-                  autoPlayOnPageSwitch
-                    ? 'bg-white/30'
-                    : 'bg-stone-300/90 sepia:bg-[#D5C6A5] dark:bg-stone-700'
-                }`}
-              >
-                <span
-                  className={`inline-block h-2.5 w-2.5 rounded-full bg-white shadow-xs transition-transform ${
-                    autoPlayOnPageSwitch ? 'translate-x-3' : 'translate-x-0.5'
-                  }`}
-                />
-              </span>
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => {

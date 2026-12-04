@@ -1,6 +1,7 @@
 import React, { useCallback, useRef } from 'react';
 import { BookOpen, Upload } from 'lucide-react';
 import { openDevDebugPanel } from '../lib/devErrorLog';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type ActiveTab = 'discover' | 'quran' | 'reader' | 'library' | 'export';
 
@@ -81,8 +82,8 @@ const TopBarInner: React.FC<TopBarProps> = ({
   }, []);
 
   return (
-    <header className="no-print sticky top-0 z-30 w-full border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#0D0D0C]">
-      <div className="max-w-[1680px] mx-auto px-3 sm:px-6 h-12 md:h-14 flex items-center justify-between gap-2 sm:gap-4">
+    <header className="no-print sticky top-0 z-30 shrink-0 w-full border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#0D0D0C]">
+      <div className="w-full px-3 sm:px-6 h-12 md:h-14 flex items-center justify-between gap-2 sm:gap-4">
         {/* Zone 1: Brand Wordmark */}
         <button
           type="button"
@@ -123,8 +124,9 @@ const TopBarInner: React.FC<TopBarProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Direct Upload Action */}
+        {/* Zone 3: Install App + Direct Upload Action */}
         <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <PWAInstallButton />
           <input
             ref={fileInputRef}
             type="file"

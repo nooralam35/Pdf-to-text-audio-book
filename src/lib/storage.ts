@@ -167,6 +167,10 @@ export interface BookProgressPatch {
   author?: string;
   publicationDate?: string;
   publicationYear?: number;
+  coverDataUrl?: string;
+  coverSource?: 'page1' | 'official';
+  coverWidth?: number;
+  coverHeight?: number;
 }
 
 const bookWriteQueues = new Map<string, Promise<unknown>>();

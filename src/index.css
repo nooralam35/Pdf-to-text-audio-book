@@ -134,6 +134,10 @@
 }
 
 /* Clean Print / Selectable Unicode PDF Styles */
+.print-only {
+  display: none;
+}
+
 @media print {
   body {
     background: #ffffff !important;

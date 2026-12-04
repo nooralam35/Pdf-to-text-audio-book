@@ -105,6 +105,8 @@ interface ExportViewProps {
   onExtractPage1Cover?: (bookId: string) => Promise<{ ok: boolean; message: string }>;
   onFindOfficialCover?: (bookId: string) => Promise<{ ok: boolean; message: string }>;
   onGoToReader: () => void;
+  onGoToDiscover?: () => void;
+  onUploadPdf?: (file: File) => void;
 }
 
 const ExportViewInner: React.FC<ExportViewProps> = ({
@@ -133,8 +135,19 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
   onExtractPage1Cover,
   onFindOfficialCover,
   onGoToReader,
+  onGoToDiscover,
+  onUploadPdf,
 }) => {
-  const [exportMode, setExportMode] = useState<ExportMode>('translated');
+  const [exportMode, setExportMode] = useState<ExportMode>(() => {
+    if (typeof window === 'undefined') return 'translated';
+    try {
+      return localStorage.getItem('bhashabook-export-mode') === 'annotated'
+        ? 'annotated'
+        : 'translated';
+    } catch {
+      return 'translated';
+    }
+  });
   const [coverActionBusy, setCoverActionBusy] = useState<'page1' | 'official' | 'download' | null>(
     null
   );
@@ -144,10 +157,43 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
   } | null>(null);
 
   // Translated Export State
-  const [scope, setScope] = useState<ExportScope>('all_translated');
-  const [includeCover, setIncludeCover] = useState(true);
-  const [includeFigures, setIncludeFigures] = useState(true);
-  const [includeOriginalSubheader, setIncludeOriginalSubheader] = useState(false);
+  const [scope, setScope] = useState<ExportScope>(() => {
+    if (typeof window === 'undefined') return 'all_translated';
+    try {
+      const saved = localStorage.getItem('bhashabook-export-scope');
+      return saved === 'current_chapter' || saved === 'current_page'
+        ? saved
+        : 'all_translated';
+    } catch {
+      return 'all_translated';
+    }
+  });
+  const [includeCover, setIncludeCover] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = localStorage.getItem('bhashabook-export-include-cover');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [includeFigures, setIncludeFigures] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const saved = localStorage.getItem('bhashabook-export-include-figures');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [includeOriginalSubheader, setIncludeOriginalSubheader] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('bhashabook-export-include-original-subheader') === 'true';
+    } catch {
+      return false;
+    }
+  });
 
   // Annotated Export State
   const [annotatedScope, setAnnotatedScope] = useState<AnnotatedScope>('all_annotated');
@@ -168,6 +214,21 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
   };
 
   useEffect(() => {
+    try {
+      localStorage.setItem('bhashabook-export-mode', exportMode);
+      localStorage.setItem('bhashabook-export-scope', scope);
+      localStorage.setItem('bhashabook-export-include-cover', String(includeCover));
+      localStorage.setItem('bhashabook-export-include-figures', String(includeFigures));
+      localStorage.setItem(
+        'bhashabook-export-include-original-subheader',
+        String(includeOriginalSubheader)
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [exportMode, scope, includeCover, includeFigures, includeOriginalSubheader]);
+
+  useEffect(() => {
     onSyncExportPdfOptions?.({
       includeCover,
       includeFigures,
@@ -176,11 +237,45 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
   }, [includeCover, includeFigures, includeOriginalSubheader, onSyncExportPdfOptions]);
 
   useEffect(() => {
-    if (book) {
+    if (!book) return;
+    let restored = false;
+    try {
+      const raw = localStorage.getItem(`bhashabook-export-range::${book.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          rangeMode?: string;
+          rangeStart?: number;
+          rangeEnd?: number;
+        };
+        const mode = parsed.rangeMode === 'custom' ? 'custom' : 'full';
+        const s = Math.max(1, Math.min(book.numPages, Number(parsed.rangeStart) || 1));
+        const e = Math.max(s, Math.min(book.numPages, Number(parsed.rangeEnd) || book.numPages));
+        setRangeMode(mode);
+        setRangeStart(s);
+        setRangeEnd(e);
+        restored = true;
+      }
+    } catch {
+      // ignore malformed range storage
+    }
+    if (!restored) {
+      setRangeMode('full');
       setRangeStart(1);
       setRangeEnd(book.numPages);
     }
   }, [book?.id, book?.numPages]);
+
+  const saveRangePrefs = (mode: 'full' | 'custom', start: number, end: number) => {
+    if (!book) return;
+    try {
+      localStorage.setItem(
+        `bhashabook-export-range::${book.id}`,
+        JSON.stringify({ rangeMode: mode, rangeStart: start, rangeEnd: end })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Shared Export Progress & Feedback
   const [isExporting, setIsExporting] = useState(false);
@@ -267,8 +362,50 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
 
   if (!book) {
     return (
-      <main className="max-w-4xl mx-auto px-6 py-16 text-center text-sm text-stone-500">
-        Load or upload a PDF book to configure export options.
+      <main className="w-full flex-1 flex flex-col items-center justify-center px-6 py-20 text-center">
+        <div className="max-w-md space-y-4">
+          <FileText className="w-10 h-10 mx-auto text-stone-400" />
+          <h1 className="font-display text-2xl font-semibold text-stone-950 dark:text-stone-50">
+            Export Studio
+          </h1>
+          <p className="text-sm text-stone-600 dark:text-stone-400">
+            Load a book from World Books or upload a PDF to convert, bundle audiobooks, or export
+            annotated pages.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+            {onGoToDiscover && (
+              <button
+                type="button"
+                onClick={onGoToDiscover}
+                className="h-9 px-4 rounded-md text-xs font-medium bg-amber-700 hover:bg-amber-800 text-white cursor-pointer"
+              >
+                Browse World Books
+              </button>
+            )}
+            {onUploadPdf && (
+              <label className="inline-flex items-center h-9 px-4 rounded-md text-xs font-medium border border-stone-300 dark:border-stone-700 bg-white dark:bg-[#191816] text-stone-800 dark:text-stone-200 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer">
+                <span>Upload PDF</span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) onUploadPdf(file);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            )}
+            <button
+              type="button"
+              onClick={onGoToReader}
+              className="h-9 px-4 rounded-md text-xs font-medium border border-stone-300 dark:border-stone-700 text-stone-700 dark:text-stone-300 hover:bg-stone-100 dark:hover:bg-stone-800 cursor-pointer"
+            >
+              Open Reader
+            </button>
+          </div>
+        </div>
       </main>
     );
   }
@@ -574,7 +711,7 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
     exportMode === 'translated' ? includeCover : annotatedIncludeCover;
 
   return (
-    <main className="max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-10">
+    <main className="w-full px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
       <div className="border-b border-stone-200 dark:border-stone-800 pb-5 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-stone-950 dark:text-stone-50">
@@ -946,7 +1083,10 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
                       <button
                         type="button"
                         disabled={Boolean(batchProgress)}
-                        onClick={() => setRangeMode('full')}
+                        onClick={() => {
+                          setRangeMode('full');
+                          saveRangePrefs('full', rangeStart, rangeEnd);
+                        }}
                         className={`flex-1 rounded-sm text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                           rangeMode === 'full'
                             ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
@@ -958,7 +1098,10 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
                       <button
                         type="button"
                         disabled={Boolean(batchProgress)}
-                        onClick={() => setRangeMode('custom')}
+                        onClick={() => {
+                          setRangeMode('custom');
+                          saveRangePrefs('custom', rangeStart, rangeEnd);
+                        }}
                         className={`flex-1 rounded-sm text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
                           rangeMode === 'custom'
                             ? 'bg-stone-900 text-stone-50 dark:bg-stone-100 dark:text-stone-950'
@@ -980,11 +1123,16 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
                       max={book.numPages}
                       value={rangeStart}
                       disabled={Boolean(batchProgress)}
-                      onChange={(e) =>
-                        setRangeStart(
-                          Math.max(1, Math.min(book.numPages, parseInt(e.target.value, 10) || 1))
-                        )
-                      }
+                      onChange={(e) => {
+                        const nextStart = Math.max(
+                          1,
+                          Math.min(book.numPages, parseInt(e.target.value, 10) || 1)
+                        );
+                        const nextEnd = Math.max(nextStart, rangeEnd);
+                        setRangeStart(nextStart);
+                        if (nextEnd !== rangeEnd) setRangeEnd(nextEnd);
+                        saveRangePrefs(rangeMode, nextStart, nextEnd);
+                      }}
                       className="w-20 h-8 px-2 font-mono-num rounded border border-stone-300 dark:border-stone-700 bg-[#FAF9F5] dark:bg-[#141312] text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-700"
                     />
                     <span>to</span>
@@ -994,14 +1142,14 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
                       max={book.numPages}
                       value={rangeEnd}
                       disabled={Boolean(batchProgress)}
-                      onChange={(e) =>
-                        setRangeEnd(
-                          Math.max(
-                            rangeStart,
-                            Math.min(book.numPages, parseInt(e.target.value, 10) || book.numPages)
-                          )
-                        )
-                      }
+                      onChange={(e) => {
+                        const nextEnd = Math.max(
+                          rangeStart,
+                          Math.min(book.numPages, parseInt(e.target.value, 10) || book.numPages)
+                        );
+                        setRangeEnd(nextEnd);
+                        saveRangePrefs(rangeMode, rangeStart, nextEnd);
+                      }}
                       className="w-20 h-8 px-2 font-mono-num rounded border border-stone-300 dark:border-stone-700 bg-[#FAF9F5] dark:bg-[#141312] text-stone-900 dark:text-stone-100 focus:outline-none focus:border-amber-700"
                     />
                     <span className="font-mono-num text-stone-500 dark:text-stone-400">
@@ -1141,19 +1289,36 @@ const ExportViewInner: React.FC<ExportViewProps> = ({
                         >
                           <Zap className="w-4 h-4" />
                           <span>
-                            {rangeMode === 'full' &&
-                            translatedPages.length > 0 &&
-                            translatedPages.length < book.numPages
-                              ? autoDownloadAfterFast
-                                ? `Resume & Convert Full PDF (${book.numPages - translatedPages.length}p left)`
-                                : `Resume Fast Translate (${book.numPages - translatedPages.length}p left)`
-                              : autoDownloadAfterFast
-                              ? rangeMode === 'full'
-                                ? `Fast Translate & Convert Full PDF (${book.numPages}p)`
-                                : `Fast Translate & Convert p.${rangeStart}–${rangeEnd}`
-                              : rangeMode === 'full'
-                              ? `Fast Translate All ${book.numPages} Pages`
-                              : `Fast Translate p.${rangeStart}–${rangeEnd}`}
+                            {(() => {
+                              const activeStart = rangeMode === 'full' ? 1 : rangeStart;
+                              const activeEnd = rangeMode === 'full' ? book.numPages : rangeEnd;
+                              const activeTotal = Math.max(1, activeEnd - activeStart + 1);
+                              const activeDone = translatedPages.filter(
+                                (p) => p.pageNumber >= activeStart && p.pageNumber <= activeEnd
+                              ).length;
+                              const remainingCount = Math.max(0, activeTotal - activeDone);
+                              const isResumable = activeDone > 0 && remainingCount > 0;
+
+                              if (isResumable) {
+                                if (rangeMode === 'full') {
+                                  return autoDownloadAfterFast
+                                    ? `Resume & Convert Full PDF (${remainingCount}p left)`
+                                    : `Resume Fast Translate (${remainingCount}p left)`;
+                                }
+                                return autoDownloadAfterFast
+                                  ? `Resume & Convert p.${rangeStart}–${rangeEnd} (${remainingCount}p left)`
+                                  : `Resume p.${rangeStart}–${rangeEnd} (${remainingCount}p left)`;
+                              }
+
+                              if (autoDownloadAfterFast) {
+                                return rangeMode === 'full'
+                                  ? `Fast Translate & Convert Full PDF (${book.numPages}p)`
+                                  : `Fast Translate & Convert p.${rangeStart}–${rangeEnd}`;
+                              }
+                              return rangeMode === 'full'
+                                ? `Fast Translate All ${book.numPages} Pages`
+                                : `Fast Translate p.${rangeStart}–${rangeEnd}`;
+                            })()}
                           </span>
                         </button>
 

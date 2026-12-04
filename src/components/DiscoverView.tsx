@@ -567,7 +567,7 @@ const DiscoverViewInner: React.FC<DiscoverViewProps> = ({
   const isBusyGlobal = Boolean(loadingBookAction);
 
   return (
-    <main className="max-w-6xl mx-auto w-full px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+    <main className="w-full px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-8">
       {/* Hero Discovery Header */}
       <section className="space-y-5 border-b border-stone-200 sepia:border-[#DFD4BC] dark:border-stone-800 pb-7">
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
@@ -970,7 +970,7 @@ const DiscoverViewInner: React.FC<DiscoverViewProps> = ({
 
       {/* Results Grid */}
       {isLoading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6">
           {Array.from({ length: 6 }).map((_, idx) => (
             <div
               key={idx}
@@ -1020,7 +1020,7 @@ const DiscoverViewInner: React.FC<DiscoverViewProps> = ({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6">
             {books.map((book) => {
               const downloadsLabel = formatCompactCount(book.downloads);
               const isThisBookLoading = loadingBookAction?.bookId === book.id;

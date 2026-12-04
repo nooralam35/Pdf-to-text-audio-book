@@ -3,7 +3,6 @@ import express from 'express';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -115,6 +114,14 @@ function protectTechnicalTerms(
     });
   }
 
+  // If masking consumed >= 65% of alphabetic characters in this block (e.g., heading made of tech terms),
+  // leave text unmasked so translation engines still have readable words to translate cleanly.
+  const origAlpha = text.replace(/[^A-Za-z]/g, '').length;
+  const maskedAlpha = masked.replace(/XT\d+X/g, '').replace(/[^A-Za-z]/g, '').length;
+  if (origAlpha > 0 && maskedAlpha / origAlpha < 0.35) {
+    return { masked: text, tokens: [] };
+  }
+
   return { masked, tokens };
 }
 
@@ -125,7 +132,10 @@ function restoreTechnicalTerms(
   let result = translated;
   for (let i = tokens.length - 1; i >= 0; i--) {
     const { token, original } = tokens[i];
-    const re = new RegExp(`\\b${token}\\b`, 'gi');
+    const numMatch = token.match(/^XT(\d+)X$/i);
+    const re = numMatch
+      ? new RegExp(`\\bX\\s*T\\s*${numMatch[1]}\\s*X\\b`, 'gi')
+      : new RegExp(`\\b${token}\\b`, 'gi');
     result = result.replace(re, original);
   }
   return result;
@@ -581,6 +591,121 @@ async function translateFreeSingle(
   throw new Error('Free translation endpoints are temporarily busy. Please tap Retry.');
 }
 
+const SERVER_TARGET_SCRIPT_REGEX: Record<string, RegExp> = {
+  hi: /[\u0900-\u097F]/,
+  sa: /[\u0900-\u097F]/,
+  mr: /[\u0900-\u097F]/,
+  ne: /[\u0900-\u097F]/,
+  ur: /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/,
+  ar: /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/,
+  fa: /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/,
+  bn: /[\u0980-\u09FF]/,
+  ta: /[\u0B80-\u0BFF]/,
+  te: /[\u0C00-\u0C7F]/,
+  gu: /[\u0A80-\u0AFF]/,
+  pa: /[\u0A00-\u0A7F]/,
+  kn: /[\u0C80-\u0CFF]/,
+  ml: /[\u0D00-\u0D7F]/,
+  or: /[\u0B00-\u0B7F]/,
+  zh: /[\u4E00-\u9FFF]/,
+  ja: /[\u3040-\u30FF\u4E00-\u9FFF]/,
+  ko: /[\uAC00-\uD7AF\u1100-\u11FF]/,
+  ru: /[\u0400-\u04FF]/,
+  uk: /[\u0400-\u04FF]/,
+  th: /[\u0E00-\u0E7F]/,
+  he: /[\u0590-\u05FF]/,
+};
+
+const SERVER_NON_LATIN_REGEX =
+  /[\u0400-\u05FF\u0600-\u06FF\u0900-\u0DFF\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+const SERVER_ENGLISH_WORDS_REGEX =
+  /\b(?:the|and|that|with|from|this|have|which|their|would|about|there|into|more|been|when|they|will|what|your|were|some|only|also|most|many|very|each|between)\b/gi;
+
+function isLikelyUntranslatedEcho(
+  source: string,
+  output: string,
+  targetLang: string
+): boolean {
+  if (targetLang === 'orig') return false;
+  const srcNorm = source.replace(/\s+/g, ' ').trim();
+  const outNorm = output.replace(/\s+/g, ' ').trim();
+  if (!srcNorm) return false;
+  if (!outNorm) return true;
+
+  // Ignore URLs, emails, file paths, or purely numeric/symbol tokens
+  if (/^(?:https?:\/\/|www\.|mailto:|\S+@\S+\.\S+)/i.test(srcNorm) && !/\s/.test(srcNorm)) {
+    return false;
+  }
+
+  const lettersOnly = srcNorm.replace(/[\d\s\p{P}\p{S}]/gu, '');
+  if (lettersOnly.length < 6) return false;
+
+  const targetRegex = SERVER_TARGET_SCRIPT_REGEX[targetLang];
+  if (targetRegex) {
+    // If source does not contain the target script yet, valid translation must produce target script characters
+    if (!targetRegex.test(srcNorm) && !targetRegex.test(outNorm)) {
+      if (lettersOnly.length >= 8) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Latin-script targets (es, fr, de, pt, it, tr, id, vi, en, hinglish)
+  if (SERVER_NON_LATIN_REGEX.test(srcNorm) && !/[A-Za-z]{3,}/.test(outNorm)) {
+    return true;
+  }
+
+  if (srcNorm.length >= 24 && srcNorm.toLowerCase() === outNorm.toLowerCase()) {
+    const enMatches = srcNorm.match(SERVER_ENGLISH_WORDS_REGEX);
+    if (targetLang !== 'en') {
+      if (enMatches && enMatches.length >= 2) {
+        return true;
+      }
+      if (targetLang === 'hinglish' && lettersOnly.length >= 16) {
+        return true;
+      }
+    } else if ((!enMatches || enMatches.length === 0) && /[àáâãäåçèéêëìíîïñòóôõöùúûüýÿ¿¡ßœæ]/i.test(srcNorm)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function hasSeverePageUntranslatedEcho(
+  blocks: Array<{ id: string; text: string }>,
+  translations: Record<string, string>,
+  targetLang: string
+): boolean {
+  if (targetLang === 'orig') return false;
+  const substantialBlocks = blocks.filter((b) => {
+    const trimmed = b.text.trim();
+    const alphaNum = trimmed.replace(/[\d\s\p{P}\p{S}]/gu, '');
+    return alphaNum.length >= 8;
+  });
+  if (substantialBlocks.length === 0) return false;
+
+  let totalChars = 0;
+  let echoedChars = 0;
+  let echoedCount = 0;
+
+  for (const b of substantialBlocks) {
+    const srcLen = b.text.trim().length;
+    const out = translations[b.id] ?? '';
+    totalChars += srcLen;
+    if (isLikelyUntranslatedEcho(b.text, out, targetLang)) {
+      echoedChars += srcLen;
+      echoedCount++;
+    }
+  }
+
+  if (echoedCount === substantialBlocks.length) return true;
+  if (totalChars >= 60 && echoedChars / totalChars >= 0.72) return true;
+  return false;
+}
+
 async function translateBlocksFast(
   validBlocks: Array<{ id: string; text: string }>,
   targetLang: string,
@@ -595,6 +720,7 @@ async function translateBlocksFast(
 
   type ChunkItem = {
     id: string;
+    sourceText: string;
     cacheKey: string;
     masked: string;
     tokens: Array<{ token: string; original: string }>;
@@ -614,7 +740,7 @@ async function translateBlocksFast(
 
     const cacheKey = `${targetLang}::${termsSig}::${cleanText}`;
     const cached = getCachedTranslation(cacheKey);
-    if (cached !== null) {
+    if (cached !== null && !isLikelyUntranslatedEcho(cleanText, cached, targetLang)) {
       translations[blk.id] = cached;
       continue;
     }
@@ -628,7 +754,7 @@ async function translateBlocksFast(
       currentChunk = [];
       currentLen = 0;
     }
-    currentChunk.push({ id: blk.id, cacheKey, masked, tokens });
+    currentChunk.push({ id: blk.id, sourceText: cleanText, cacheKey, masked, tokens });
     currentLen += masked.length + 18;
   }
   if (currentChunk.length > 0) {
@@ -641,24 +767,63 @@ async function translateBlocksFast(
 
   const finalizeText = (
     raw: string,
-    tokens: Array<{ token: string; original: string }>,
-    cacheKey: string
-  ) => {
+    item: ChunkItem,
+    restoreTokens = true
+  ): string => {
     let textOut = raw.trim();
     if (targetLang === 'hinglish') {
       textOut = devanagariToHinglish(textOut);
     }
-    if (preserveTerms) {
-      textOut = restoreTechnicalTerms(textOut, tokens);
+    if (restoreTokens && item.tokens.length > 0) {
+      textOut = restoreTechnicalTerms(textOut, item.tokens);
     }
-    setCachedTranslation(cacheKey, textOut);
+    if (!isLikelyUntranslatedEcho(item.sourceText, textOut, targetLang)) {
+      setCachedTranslation(item.cacheKey, textOut);
+    }
     return textOut;
   };
 
   const translateSingleItemSafely = async (item: ChunkItem) => {
     try {
-      const raw = await translateFreeSingle(item.masked, langMeta.gtxCode, langMeta.myMemoryCode);
-      translations[item.id] = finalizeText(raw, item.tokens, item.cacheKey);
+      let raw = await translateFreeSingle(item.masked, langMeta.gtxCode, langMeta.myMemoryCode);
+      let out = finalizeText(raw, item, true);
+
+      // If term masking or auto-detect echoed source text, retry unmasked and with explicit 'en' source hint
+      if (isLikelyUntranslatedEcho(item.sourceText, out, targetLang)) {
+        const retryInputs: Array<{ text: string; restore: boolean; sl?: { gtxCode: string; myMemoryCode: string } }> = [];
+        if (item.tokens.length > 0) {
+          retryInputs.push({ text: item.sourceText, restore: false });
+        }
+        if (/[A-Za-z]{3,}/.test(item.sourceText) && langMeta.gtxCode !== 'en') {
+          retryInputs.push({
+            text: item.sourceText,
+            restore: false,
+            sl: { gtxCode: 'en', myMemoryCode: 'en' },
+          });
+        }
+
+        for (const attempt of retryInputs) {
+          try {
+            const candidateRaw = await translateFreeSingle(
+              attempt.text,
+              langMeta.gtxCode,
+              langMeta.myMemoryCode,
+              attempt.sl
+            );
+            const candidateOut = finalizeText(candidateRaw, item, attempt.restore);
+            if (!isLikelyUntranslatedEcho(item.sourceText, candidateOut, targetLang)) {
+              out = candidateOut;
+              break;
+            }
+          } catch {
+            // keep best attempt
+          }
+        }
+      }
+
+      // Preserve best result (never abort an entire page because a single proper noun, URL, or tech heading kept Latin characters).
+      // Page-level echo checks decide if the overall page failed to translate.
+      translations[item.id] = out || item.sourceText;
     } catch (err) {
       if (!allowPartialFailure) throw err;
       failedIds.push(item.id);
@@ -682,10 +847,26 @@ async function translateBlocksFast(
       langMeta.gtxCode
     );
     if (c5Batch && c5Batch.length === chunk.length) {
-      for (let i = 0; i < chunk.length; i++) {
-        translations[chunk[i].id] = finalizeText(c5Batch[i], chunk[i].tokens, chunk[i].cacheKey);
+      const candidateOut = c5Batch.map((raw, i) => finalizeText(raw, chunk[i], true));
+      const allEchoes = chunk.every((c, i) =>
+        isLikelyUntranslatedEcho(c.sourceText, candidateOut[i], targetLang)
+      );
+      if (!allEchoes) {
+        const retryItems: ChunkItem[] = [];
+        for (let i = 0; i < chunk.length; i++) {
+          if (isLikelyUntranslatedEcho(chunk[i].sourceText, candidateOut[i], targetLang)) {
+            retryItems.push(chunk[i]);
+          } else {
+            translations[chunk[i].id] = candidateOut[i];
+          }
+        }
+        if (retryItems.length > 0) {
+          await runWithConcurrency(retryItems, 4, async (item) => {
+            await translateSingleItemSafely(item);
+          });
+        }
+        return;
       }
-      return;
     }
 
     // Strategy 2 (Fast Delimiter Batch via GTX): Purely numeric marker `###9901###` (NEVER translated as "September"!)
@@ -701,23 +882,29 @@ async function translateBlocksFast(
       const parts = rawTranslated.split(/\s*###\s*[9९۹][9९۹][0०۰][1१۱]\s*###\s*/);
 
       if (parts.length === chunk.length) {
-        for (let i = 0; i < chunk.length; i++) {
-          translations[chunk[i].id] = finalizeText(parts[i], chunk[i].tokens, chunk[i].cacheKey);
+        const candidateOut = parts.map((raw, i) => finalizeText(raw, chunk[i], true));
+        const allEchoes = chunk.every((c, i) =>
+          isLikelyUntranslatedEcho(c.sourceText, candidateOut[i], targetLang)
+        );
+        if (!allEchoes) {
+          const retryItems: ChunkItem[] = [];
+          for (let i = 0; i < chunk.length; i++) {
+            if (isLikelyUntranslatedEcho(chunk[i].sourceText, candidateOut[i], targetLang)) {
+              retryItems.push(chunk[i]);
+            } else {
+              translations[chunk[i].id] = candidateOut[i];
+            }
+          }
+          if (retryItems.length > 0) {
+            await runWithConcurrency(retryItems, 4, async (item) => {
+              await translateSingleItemSafely(item);
+            });
+          }
+          return;
         }
-        return;
       }
-    } catch (err) {
-      if (!allowPartialFailure) {
-        await runWithConcurrency(chunk, 4, async (item) => {
-          const raw = await translateFreeSingle(
-            item.masked,
-            langMeta.gtxCode,
-            langMeta.myMemoryCode
-          );
-          translations[item.id] = finalizeText(raw, item.tokens, item.cacheKey);
-        });
-        return;
-      }
+    } catch {
+      // Fall through to Strategy 3
     }
 
     // Strategy 3: Parallel per-block recovery (4 concurrent workers)
@@ -902,8 +1089,8 @@ CRITICAL FIDELITY RULES:
   app.post('/api/translate-free', async (req, res) => {
     try {
       const { blocks, targetLang, preserveTerms = true, customTerms = [] } = req.body ?? {};
-      if (!Array.isArray(blocks) || blocks.length === 0 || blocks.length > 160) {
-        return res.status(400).json({ error: 'Invalid blocks array (expected 1-160 blocks).' });
+      if (!Array.isArray(blocks) || blocks.length === 0 || blocks.length > 600) {
+        return res.status(400).json({ error: 'Invalid blocks array (expected 1-600 blocks).' });
       }
       if (typeof targetLang !== 'string' || !ALLOWED_LANGS[targetLang]) {
         return res.status(400).json({ error: 'Unsupported target language.' });
@@ -930,7 +1117,7 @@ CRITICAL FIDELITY RULES:
         });
       }
 
-      const { translations } = await translateBlocksFast(
+      let { translations } = await translateBlocksFast(
         validBlocks,
         targetLang,
         Boolean(preserveTerms),
@@ -938,6 +1125,26 @@ CRITICAL FIDELITY RULES:
         4,
         false
       );
+
+      if (Boolean(preserveTerms) && hasSeverePageUntranslatedEcho(validBlocks, translations, targetLang)) {
+        const unmaskedAttempt = await translateBlocksFast(
+          validBlocks,
+          targetLang,
+          false,
+          [],
+          4,
+          false
+        );
+        if (!hasSeverePageUntranslatedEcho(validBlocks, unmaskedAttempt.translations, targetLang)) {
+          translations = unmaskedAttempt.translations;
+        }
+      }
+
+      if (hasSeverePageUntranslatedEcho(validBlocks, translations, targetLang)) {
+        return res.status(502).json({
+          error: 'Translation service returned untranslated text. Retrying via backup route.',
+        });
+      }
 
       return res.json({
         translations,
@@ -968,22 +1175,26 @@ CRITICAL FIDELITY RULES:
       const flatBlocks: Array<{ id: string; text: string }> = [];
       const pageIdMap = new Map<string, { pageNumber: number; blockId: string }>();
       const pageTranslations: Record<number, Record<string, string>> = {};
+      const pageSourceBlocks = new Map<number, Array<{ id: string; text: string }>>();
       const failedPageSet = new Set<number>();
 
       for (const pg of pages) {
         if (!pg || typeof pg.pageNumber !== 'number' || !Array.isArray(pg.blocks)) continue;
         pageTranslations[pg.pageNumber] = {};
+        const pgBlocks: Array<{ id: string; text: string }> = [];
         for (const blk of pg.blocks) {
           if (!blk || typeof blk.id !== 'string' || typeof blk.text !== 'string') continue;
           if (targetLang === 'orig') {
             pageTranslations[pg.pageNumber][blk.id] = blk.text;
             continue;
           }
-          if (flatBlocks.length >= 1200) break;
+          if (flatBlocks.length >= 2400) break;
           const compositeId = `p${pg.pageNumber}::${blk.id}`;
           flatBlocks.push({ id: compositeId, text: blk.text });
+          pgBlocks.push({ id: blk.id, text: blk.text });
           pageIdMap.set(compositeId, { pageNumber: pg.pageNumber, blockId: blk.id });
         }
+        pageSourceBlocks.set(pg.pageNumber, pgBlocks);
       }
 
       if (targetLang !== 'orig' && flatBlocks.length > 0) {
@@ -1008,6 +1219,13 @@ CRITICAL FIDELITY RULES:
               pageTranslations[meta.pageNumber] = {};
             }
             pageTranslations[meta.pageNumber][meta.blockId] = textOut;
+          }
+        }
+
+        for (const [pgNum, pgBlocks] of pageSourceBlocks.entries()) {
+          if (failedPageSet.has(pgNum) || pgBlocks.length === 0) continue;
+          if (hasSeverePageUntranslatedEcho(pgBlocks, pageTranslations[pgNum] ?? {}, targetLang)) {
+            failedPageSet.add(pgNum);
           }
         }
 
@@ -1040,11 +1258,11 @@ CRITICAL FIDELITY RULES:
   app.post('/api/translate-ai', async (req, res) => {
     try {
       const DEFAULT_TRANSLATOR_PROMPT =
-        'Act as a high-speed, lightweight audiobook assistant. Translate any input into [Target Language] accurately while ignoring conversational filler, greetings, or commentary. Output only the clean translation.';
+        'You are an expert translator. Immediately translate any text provided into [Target Language]. Do not alter the meaning or add commentary, just output the translation.';
 
       const {
         blocks,
-        targetLang = 'hi',
+        targetLang,
         preserveTerms = true,
         customTerms = [],
         pageImageBase64,
@@ -1054,8 +1272,8 @@ CRITICAL FIDELITY RULES:
         tutorPrompt,
       } = req.body ?? {};
 
-      if (!Array.isArray(blocks) || blocks.length === 0 || blocks.length > 80) {
-        return res.status(400).json({ error: 'Invalid blocks array (expected 1-80 blocks).' });
+      if (!Array.isArray(blocks) || blocks.length === 0 || blocks.length > 600) {
+        return res.status(400).json({ error: 'Invalid blocks array (expected 1-600 blocks).' });
       }
       if (typeof targetLang !== 'string' || !ALLOWED_LANGS[targetLang]) {
         return res.status(400).json({ error: 'Unsupported target language.' });
@@ -1097,7 +1315,7 @@ CRITICAL FIDELITY RULES:
       }
 
       const runFreeFallback = async (reason?: string) => {
-        const { translations } = await translateBlocksFast(
+        let { translations } = await translateBlocksFast(
           safeBlocks,
           targetLang,
           Boolean(preserveTerms),
@@ -1105,6 +1323,22 @@ CRITICAL FIDELITY RULES:
           4,
           false
         );
+        if (Boolean(preserveTerms) && hasSeverePageUntranslatedEcho(safeBlocks, translations, targetLang)) {
+          const unmasked = await translateBlocksFast(
+            safeBlocks,
+            targetLang,
+            false,
+            [],
+            4,
+            false
+          );
+          if (!hasSeverePageUntranslatedEcho(safeBlocks, unmasked.translations, targetLang)) {
+            translations = unmasked.translations;
+          }
+        }
+        if (hasSeverePageUntranslatedEcho(safeBlocks, translations, targetLang)) {
+          throw new Error('Translation fallback returned untranslated text.');
+        }
         return res.json({
           translations,
           imageExplanations: [],
@@ -1156,19 +1390,12 @@ Follow these clear guidelines:
 6. Image & Diagram Context: If a page screenshot is provided and contains genuine diagrams, charts, or UI callouts, add 1-3 short, friendly tutor notes in ${languageGuidance} inside imageExplanations explaining what the visual shows in simple terms. If the page is text-only, return an empty imageExplanations array.`
           : `${resolvedUserPrompt}
 
-Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${String(bookTitle).slice(0, 120)}"):
-1. ACCURATE TRANSLATION ONLY — IGNORE CONVERSATIONAL FILLER: Immediately translate every block into clean, natural ${targetLangLabel}. Strictly ignore and exclude conversational filler, greetings, meta-remarks, explanations, notes, introductions, or commentary. Output ONLY the clean translation for each block's "translatedText".
-2. ANY SOURCE LANGUAGE SUPPORTED: The source text may be in any world language or script. If a page screenshot is attached AND any extracted text block looks garbled, incomplete, or legacy-encoded, read the actual printed text directly from the screenshot and translate that exact text into ${targetLangLabel}. If a block is already in ${targetLangLabel}, preserve it cleanly without commentary.
-3. Term Handling: ${preserveTerms ? 'Keep proper nouns and genuine technical terms or acronyms accurate.' : 'Translate accurately while keeping proper names intact.'} ${extraTermsNote}
-4. Audiobook-Ready Clean Output: Preserve headings, verses, bullets, and paragraph boundaries cleanly without markdown symbols (**bold**, # headings) or filler so narration flows smoothly.
+Strict Translation Rules (Page ${Number(pageNumber) || 1} of "${String(bookTitle).slice(0, 120)}"):
+1. DIRECT TRANSLATION ONLY — ZERO COMMENTARY: Immediately translate every block into natural, accurate ${targetLangLabel}. Do NOT alter the meaning, invent ideas, add explanations, notes, greetings, introductions, or commentary. Output ONLY the clean translation for each block's "translatedText".
+2. ANY SOURCE LANGUAGE SUPPORTED: The source text may be in any language or script. If a page screenshot is attached AND any extracted text block looks garbled, incomplete, or legacy-encoded, read the actual printed words directly from the screenshot and translate that exact text into ${targetLangLabel}. If a block is already in ${targetLangLabel}, preserve it cleanly without commentary.
+3. Term Preservation: ${preserveTerms ? 'Keep proper nouns and genuine technical/software terms or acronyms accurate.' : 'Translate naturally while keeping proper names accurate.'} ${extraTermsNote}
+4. Clean Structure: Preserve headings, verses, bullet points, callouts, and paragraph flow cleanly without markdown symbols (**bold**, # headings) or extra notes.
 5. No Image Commentary: Return an empty "imageExplanations" array [].`;
-
-      const textPromptPart = {
-        text:
-          effectiveStyle === 'tutor'
-            ? `Translate and explain each JSON block below in ${languageGuidance} as an expert translator and friendly Indian tutor (breaking down complex concepts with everyday Indian examples while keeping headings concise), returning the exact same "id" for every block:\n${JSON.stringify(safeBlocks)}`
-            : `Translate each JSON block below accurately into ${targetLangLabel}. Ignore conversational filler and add zero commentary; output only the clean translation for each block with its exact "id":\n${JSON.stringify(safeBlocks)}`,
-      };
 
       const imageMatch =
         typeof pageImageBase64 === 'string' &&
@@ -1177,7 +1404,26 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
           ? pageImageBase64.match(/^data:(image\/(?:png|jpeg|webp));base64,(.+)$/)
           : null;
 
-      const callGemini = async (includeImage: boolean) => {
+      type GeminiChunkResp = {
+        items?: Array<{ id: string; translatedText: string }>;
+        imageExplanations?: string[];
+      };
+
+      const isTransientOverloadErr = (err: unknown): boolean => {
+        const msg = err instanceof Error ? err.message : String(err ?? '');
+        return /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|timed out|deadline/i.test(msg);
+      };
+
+      const callGeminiChunk = async (
+        chunkBlocks: Array<{ id: string; kind: string; text: string }>,
+        includeImage: boolean
+      ) => {
+        const chunkPromptPart = {
+          text:
+            effectiveStyle === 'tutor'
+              ? `Translate and explain each JSON block below in ${languageGuidance} as an expert translator and friendly Indian tutor (breaking down complex concepts with everyday Indian examples while keeping headings concise), returning the exact same "id" for every block:\n${JSON.stringify(chunkBlocks)}`
+              : `Immediately translate each JSON block below into ${targetLangLabel}. Do not alter the meaning or add commentary, just output the translation for each block with its exact "id":\n${JSON.stringify(chunkBlocks)}`,
+        };
         const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
         if (includeImage && imageMatch) {
           parts.push({
@@ -1187,105 +1433,139 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
             },
           });
         }
-        parts.push(textPromptPart);
+        parts.push(chunkPromptPart);
 
-        return await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: { parts },
-          config: {
-            systemInstruction,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                items: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      id: { type: Type.STRING },
-                      translatedText: { type: Type.STRING },
+        const timeoutMs = includeImage ? 18_000 : 16_000;
+        let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([
+            ai.models.generateContent({
+              model: 'gemini-4-hydrogen',
+              contents: { parts },
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    items: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          translatedText: { type: Type.STRING },
+                        },
+                        required: ['id', 'translatedText'],
+                      },
                     },
-                    required: ['id', 'translatedText'],
+                    imageExplanations: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                      description: 'Brief explanations of screenshots/diagrams/callouts visible on the page in the target language.',
+                    },
                   },
-                },
-                imageExplanations: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: 'Brief explanations of screenshots/diagrams/callouts visible on the page in the target language.',
+                  required: ['items', 'imageExplanations'],
                 },
               },
-              required: ['items', 'imageExplanations'],
-            },
-          },
-        });
+            }),
+            new Promise<never>((_, reject) => {
+              timeoutHandle = setTimeout(
+                () => reject(new Error('Smart AI request timed out; switching to fast fallback.')),
+                timeoutMs
+              );
+            }),
+          ]);
+        } finally {
+          if (timeoutHandle) clearTimeout(timeoutHandle);
+        }
       };
 
-      let parsed: {
-        items?: Array<{ id: string; translatedText: string }>;
-        imageExplanations?: string[];
-      } | null = null;
+      const AI_CHUNK_SIZE = 55;
+      const aiChunks: Array<Array<{ id: string; kind: string; text: string }>> = [];
+      for (let i = 0; i < safeBlocks.length; i += AI_CHUNK_SIZE) {
+        aiChunks.push(safeBlocks.slice(i, i + AI_CHUNK_SIZE));
+      }
+
+      const translations: Record<string, string> = {};
+      const collectedImageExplanations: string[] = [];
 
       try {
-        const response = await callGemini(Boolean(imageMatch));
-        parsed = safeParseLlmJson(response.text);
-        // If multimodal request returned unparseable output, retry text-only automatically
-        if ((!parsed || !Array.isArray(parsed.items) || parsed.items.length === 0) && imageMatch) {
-          const textOnlyRes = await callGemini(false);
-          parsed = safeParseLlmJson(textOnlyRes.text);
-        }
-      } catch (aiErr) {
-        // If multimodal request failed, automatically retry text-only once
-        if (imageMatch) {
+        for (let cIdx = 0; cIdx < aiChunks.length; cIdx++) {
+          const chunkBlocks = aiChunks[cIdx];
+          const attachImg = cIdx === 0 && Boolean(imageMatch);
+          let chunkParsed: GeminiChunkResp | null = null;
+
           try {
-            const textOnlyRes = await callGemini(false);
-            parsed = safeParseLlmJson(textOnlyRes.text);
-          } catch {
-            parsed = null;
+            const response = await callGeminiChunk(chunkBlocks, attachImg);
+            chunkParsed = safeParseLlmJson<GeminiChunkResp>(response.text);
+            if ((!chunkParsed || !Array.isArray(chunkParsed.items) || chunkParsed.items.length === 0) && attachImg) {
+              const textOnlyRes = await callGeminiChunk(chunkBlocks, false);
+              chunkParsed = safeParseLlmJson<GeminiChunkResp>(textOnlyRes.text);
+            }
+          } catch (aiErr) {
+            if (attachImg && !isTransientOverloadErr(aiErr)) {
+              const textOnlyRes = await callGeminiChunk(chunkBlocks, false);
+              chunkParsed = safeParseLlmJson<GeminiChunkResp>(textOnlyRes.text);
+            } else {
+              throw aiErr;
+            }
+          }
+
+          if (chunkParsed && Array.isArray(chunkParsed.items)) {
+            const chunkById = new Map(chunkBlocks.map((b) => [b.id, b]));
+            const chunkByLowerId = new Map(chunkBlocks.map((b) => [b.id.trim().toLowerCase(), b]));
+            const allowPositionalFallback = chunkParsed.items.length === chunkBlocks.length;
+
+            for (let idx = 0; idx < chunkParsed.items.length; idx++) {
+              const item = chunkParsed.items[idx];
+              if (!item || typeof item.translatedText !== 'string') continue;
+              const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+              const matchedBlock =
+                (rawId ? chunkById.get(rawId) ?? chunkByLowerId.get(rawId.toLowerCase()) : undefined) ??
+                (allowPositionalFallback ? chunkBlocks[idx] : undefined);
+              if (!matchedBlock) continue;
+              const trimmedVal = item.translatedText.trim();
+              if (!trimmedVal) continue;
+              if (isLikelyUntranslatedEcho(matchedBlock.text, trimmedVal, targetLang)) {
+                continue;
+              }
+              translations[matchedBlock.id] = trimmedVal;
+            }
+          }
+
+          if (
+            effectiveStyle === 'tutor' &&
+            chunkParsed &&
+            Array.isArray(chunkParsed.imageExplanations)
+          ) {
+            for (const s of chunkParsed.imageExplanations) {
+              if (typeof s === 'string' && s.trim()) {
+                collectedImageExplanations.push(s.trim());
+              }
+            }
           }
         }
-        if (!parsed) {
-          // Seamless server-side self-healing fallback to Free Open Engine
+      } catch (aiErr) {
+        // Seamless server-side self-healing fallback to Free Open Engine when Gemini is overloaded or timed out
+        if (Object.keys(translations).length === 0) {
           try {
             return await runFreeFallback(
               aiErr instanceof Error ? aiErr.message.slice(0, 140) : 'Smart AI temporarily busy.'
             );
           } catch {
-            // Fall through to clean 502 error below
+            // Fall through to missingBlocks / 502 error below
           }
         }
       }
 
-      const stripTranslationFiller = (val: string): string => {
-        let out = val.trim();
-        if (effectiveStyle === 'faithful') {
-          out = out.replace(
-            /^(?:sure[,!.\s]+|certainly[,!.\s]+|of course[,!.\s]+)?(?:here(?:'s| is) the (?:clean |accurate )?translation[:\-\s]+|translation[:\-\s]+|यहाँ(?: इसका)? अनुवाद है[:\-\s]+|अनुवाद[:\-\s]+)/i,
-            ''
-          ).trim();
-        }
-        return out;
-      };
-
-      const translations: Record<string, string> = {};
-      if (parsed && Array.isArray(parsed.items)) {
-        for (const item of parsed.items) {
-          if (item && typeof item.id === 'string' && typeof item.translatedText === 'string') {
-            const trimmedVal = stripTranslationFiller(item.translatedText);
-            if (trimmedVal) {
-              translations[item.id] = trimmedVal;
-            }
-          }
-        }
-      }
-
-      // If Gemini returned empty/broken JSON, automatically recover via Free Open Engine
+      // If Gemini returned empty/broken JSON or untranslated echoes for every block, recover via Free Open Engine
       if (Object.keys(translations).length === 0) {
-        return await runFreeFallback('Smart AI returned an empty response; recovered automatically.');
+        return await runFreeFallback('Smart AI returned an empty or untranslated response; recovered automatically.');
       }
 
-      // Fill any individual blocks Gemini omitted using Free Open Engine so no block is left untranslated
+      // Fill any individual blocks Gemini omitted or echoed untranslated using Free Open Engine
       const missingBlocks = safeBlocks.filter((b) => b.text.trim() && !translations[b.id]);
       if (missingBlocks.length > 0) {
         try {
@@ -1303,16 +1583,17 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
             }
           }
         } catch {
-          // keep Gemini blocks
+          // keep Gemini blocks and run page-level validation below
         }
+      }
+
+      if (hasSeverePageUntranslatedEcho(safeBlocks, translations, targetLang)) {
+        return await runFreeFallback('Smart AI output matched source text; recovered automatically.');
       }
 
       return res.json({
         translations,
-        imageExplanations:
-          effectiveStyle === 'tutor' && parsed && Array.isArray(parsed.imageExplanations)
-            ? parsed.imageExplanations.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
-            : [],
+        imageExplanations: collectedImageExplanations,
         engine: 'gemini-4-hydrogen',
         translationStyle: effectiveStyle,
       });
@@ -1581,7 +1862,7 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
         languageName = 'Hindi',
         targetLang = 'hi',
         sentenceKind = 'narration',
-        modelTier = 'lite',
+        modelTier = 'flash',
         expressiveness = 'expressive',
       } = req.body ?? {};
       if (typeof text !== 'string' || !text.trim()) {
@@ -1593,28 +1874,35 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
         typeof targetLang === 'string' && ALLOWED_LANGS[targetLang] ? targetLang : 'hi';
       const allowedVoices = new Set(['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr']);
       const safeVoice = allowedVoices.has(voiceName) ? voiceName : 'Kore';
-      const safeTier = modelTier === 'flash' ? 'flash' : 'lite';
+      const safeTier = modelTier === 'lite' ? 'lite' : 'flash';
       const safeExpressiveness =
         expressiveness === 'calm' || expressiveness === 'balanced' ? expressiveness : 'expressive';
 
       const baseStyle =
         typeof voiceStyle === 'string' && voiceStyle.trim()
-          ? voiceStyle.trim().slice(0, 260)
-          : 'Clear, natural audiobook narrator with warm intonation and crisp punctuation pauses';
+          ? voiceStyle.trim().slice(0, 520)
+          : 'Warm, experienced teacher explaining a book aloud to a curious student: expressive vocal rise and fall (intonation), natural conversational rhythm, gentle emphasis on key ideas, and clear breathing pauses — never flat or monotonous';
 
       const expressivenessCue: Record<string, string> = {
-        calm: 'Smooth, gentle pacing.',
-        balanced: 'Clear, natural intonation.',
-        expressive: 'Warm, expressive rise-and-fall intonation.',
+        calm: 'Keep vocal transitions smooth, gentle, and unhurried with soft melodic intonation and comforting pauses.',
+        balanced: 'Use clear, engaging natural intonation with balanced vocal modulation and crisp punctuation pauses.',
+        expressive:
+          'Use rich, lively human pitch modulation (expressive rise and fall), warm emphasis on key words, and deliberate classroom-style breathing pauses — never monotone or flat.',
       };
 
       const prosodyCueByKind: Record<string, string> = {
-        heading: 'Poised chapter-heading cadence with brief end pause.',
-        question: 'Warm rising question intonation.',
-        exclamation: 'Bright, energetic emphasis.',
-        list: 'Crisp itemized rhythm.',
-        caption: 'Clear descriptive tone.',
-        narration: 'Fluid, natural storytelling pace.',
+        heading:
+          'Speak like an engaging teacher introducing a new chapter or section: slightly slower and welcoming, with a warm upward lift on the main topic and a poised pause at the end.',
+        question:
+          'Speak like an encouraging teacher asking an intriguing question in class: clear rising intonation toward the end, curious warmth, and inviting cadence.',
+        exclamation:
+          'Speak with genuine classroom enthusiasm, lively vocal lift, bright energy, and warm emphasis on the key takeaway.',
+        list:
+          'Speak with crisp instructional cadence: gently highlight the opening point, pause briefly after enumerations, and keep an easy-to-follow teaching rhythm.',
+        caption:
+          'Speak as if pointing to an illustration or diagram beside a student, explaining it clearly with warm conversational clarity.',
+        narration:
+          'Speak like an experienced, beloved teacher narrating aloud: natural human pitch rise-and-fall, warm emphasis on important words, subtle micro-pauses at commas and clauses, and fluid storytelling rhythm — strictly avoid flat, robotic, or monotone delivery.',
       };
 
       const safeKind =
@@ -1622,7 +1910,7 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
           ? sentenceKind
           : 'narration';
 
-      const ttsCacheKey = `${safeTier}::${safeVoice}::${safeLang}::${safeKind}::${safeExpressiveness}::${baseStyle.slice(0, 120)}::${clippedText}`;
+      const ttsCacheKey = `${safeTier}::${safeVoice}::${safeLang}::${safeKind}::${safeExpressiveness}::${baseStyle.slice(0, 140)}::${clippedText}`;
       const cachedHit = ttsAudioCache.get(ttsCacheKey);
       if (cachedHit && Date.now() - cachedHit.ts < TTS_CACHE_TTL_MS) {
         // Refresh LRU position
@@ -1662,12 +1950,12 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
           'ne',
         ].includes(safeLang);
         const languageCadence = isUrdu
-          ? 'Authentic Fasih Urdu pronunciation with natural pauses at Urdu punctuation (۔،).'
+          ? 'Speak pure, authentic native Urdu (Fasih Urdu broadcast and literary standard) with original human vocal warmth, accurate Urdu articulation of qaf (ق), khay (خ), ghain (غ), ayn (ع), and aspirated consonants, graceful Adab rhythm, and natural pauses at Urdu full stops (۔) and commas (،) — never flat or robotic.'
           : isArabic
-          ? 'Authentic Fusha Arabic with crisp makharij and natural phrasing.'
+          ? 'Speak pure, authentic native Arabic (Modern Standard and Classical Fusha) with crisp Arabic makharij and articulation of ayn (ع), ha (ح), qaf (ق), dad (ض), ta (ط), and emphatic consonants, dignified natural human resonance, melodic phrasing, and clear pauses at Arabic commas (،) and full stops — never flat or robotic.'
           : isIndic
-          ? `Natural ${String(languageName).slice(0, 32)} cadence with clean pauses at purna viram (।) and commas.`
-          : `Natural ${String(languageName).slice(0, 32)} cadence with clean clause pauses.`;
+          ? `Speak ${String(languageName).slice(0, 40)} with natural, expressive Indian educator cadence, melodic rise-and-fall intonation, clear pauses at purna viram (।) and commas, and crisp pronunciation of English technical terms.`
+          : `Speak ${String(languageName).slice(0, 40)} with natural, expressive educator cadence, melodic rise-and-fall intonation, clear clause pauses, and crisp pronunciation of technical terms.`;
 
         const fullTeacherStyle = `${baseStyle}. ${expressivenessCue[safeExpressiveness]} ${prosodyCueByKind[safeKind]} ${languageCadence}`;
 
@@ -1679,8 +1967,8 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
         const synthesizeSingleChunk = async (
           chunkText: string
         ): Promise<{ pcm: Buffer; sampleRate: number; model: string } | null> => {
-          const directedPrompt = `Read aloud (${fullTeacherStyle}):\n\n${chunkText}`;
-          const chunkTimeoutMs = Math.min(22000, Math.max(10000, 7500 + chunkText.length * 10));
+          const directedPrompt = `Read the following passage aloud with this exact vocal delivery (${fullTeacherStyle}):\n\n${chunkText}`;
+          const chunkTimeoutMs = Math.min(34000, Math.max(18000, 12000 + chunkText.length * 14));
 
           for (const modelName of candidateModels) {
             const attempts = [
@@ -3331,137 +3619,28 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
     }
   };
 
-  // Parse real pixel dimensions directly from PNG/JPEG/WebP binary headers (zero dependencies)
-  const getImageDimensions = (
-    buf: Buffer,
-    contentType: string
-  ): { width: number; height: number } | null => {
-    try {
-      if (buf.byteLength < 24) return null;
-      // PNG: 8-byte signature + IHDR chunk (width @ 16..19, height @ 20..23)
-      if (
-        contentType.includes('png') ||
-        (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
-      ) {
-        const width = buf.readUInt32BE(16);
-        const height = buf.readUInt32BE(20);
-        return width > 0 && height > 0 ? { width, height } : null;
-      }
-
-      // WebP: RIFF....WEBP + VP8 / VP8L / VP8X
-      if (
-        contentType.includes('webp') ||
-        (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP')
-      ) {
-        const chunk = buf.toString('ascii', 12, 16);
-        if (chunk === 'VP8X' && buf.byteLength >= 30) {
-          const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
-          const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
-          return { width, height };
-        }
-        if (chunk === 'VP8 ' && buf.byteLength >= 30 && buf[23] === 0x9d && buf[24] === 0x01 && buf[25] === 0x2a) {
-          const width = buf.readUInt16LE(26) & 0x3fff;
-          const height = buf.readUInt16LE(28) & 0x3fff;
-          return width > 0 && height > 0 ? { width, height } : null;
-        }
-        if (chunk === 'VP8L' && buf.byteLength >= 25 && buf[20] === 0x2f) {
-          const bits = buf.readUInt32LE(21);
-          const width = (bits & 0x3fff) + 1;
-          const height = ((bits >> 14) & 0x3fff) + 1;
-          return width > 0 && height > 0 ? { width, height } : null;
-        }
-      }
-
-      // JPEG: scan SOF0/SOF1/SOF2/SOF3 markers
-      if (buf[0] === 0xff && buf[1] === 0xd8) {
-        let offset = 2;
-        while (offset + 9 < buf.byteLength) {
-          if (buf[offset] !== 0xff) {
-            offset++;
-            continue;
-          }
-          while (offset < buf.byteLength && buf[offset] === 0xff) offset++;
-          if (offset >= buf.byteLength) break;
-          const marker = buf[offset];
-          offset++;
-          if (marker === 0xd9 || marker === 0xda) break; // EOI or SOS
-          if (marker >= 0xd0 && marker <= 0xd8) continue; // standalone markers
-          if (offset + 2 > buf.byteLength) break;
-          const segLen = buf.readUInt16BE(offset);
-          if (segLen < 2 || offset + segLen > buf.byteLength) break;
-          if (
-            marker === 0xc0 ||
-            marker === 0xc1 ||
-            marker === 0xc2 ||
-            marker === 0xc3 ||
-            marker === 0xc5 ||
-            marker === 0xc6 ||
-            marker === 0xc7 ||
-            marker === 0xc9 ||
-            marker === 0xca ||
-            marker === 0xcb
-          ) {
-            const height = buf.readUInt16BE(offset + 3);
-            const width = buf.readUInt16BE(offset + 5);
-            return width > 0 && height > 0 ? { width, height } : null;
-          }
-          offset += segLen;
-        }
-      }
-    } catch {
-      // ignore malformed image header
-    }
-    return null;
-  };
-
-  // Strip artificial graphic overlays (e.g. Google Books page-curl effect) and request highest original resolution
-  const sanitizeCoverUrl = (parsed: URL, preferMaxRes = true): string => {
+  // Strip artificial graphic overlays (e.g. Google Books page-curl effect) before fetching
+  const sanitizeCoverUrl = (parsed: URL): string => {
     const clean = new URL(parsed.toString());
     if (/^books\.google\.com$/i.test(clean.hostname) || /^books\.googleusercontent\.com$/i.test(clean.hostname)) {
       clean.protocol = 'https:';
       clean.searchParams.delete('edge');
-      if (preferMaxRes) {
-        const z = clean.searchParams.get('zoom');
-        if (z === '5' || z === '1' || z === '2') {
-          clean.searchParams.set('zoom', '3');
-        }
+      const z = clean.searchParams.get('zoom');
+      if (z === '5' || z === '1') {
+        clean.searchParams.set('zoom', '2');
       }
-    }
-    if (/^covers\.openlibrary\.org$/i.test(clean.hostname) && preferMaxRes) {
-      clean.pathname = clean.pathname.replace(/-[SM]\.jpg$/i, '-L.jpg');
     }
     return clean.toString();
   };
 
-  // Reject watermarked stock-photo, preview, or placeholder cover URLs before fetching
-  const WATERMARK_OR_PLACEHOLDER_URL_RE =
-    /(watermark|shutterstock|istockphoto|gettyimages|alamy|depositphotos|123rf|dreamstime|no[_-]?cover|nophoto|image[_-]?not[_-]?available|placeholder|missing[_-]?cover|default[_-]?book)/i;
-
   const safeFetchCoverImage = async (
     rawUrl: string,
-    opts: {
-      timeoutMs?: number;
-      minBytes?: number;
-      minWidth?: number;
-      minHeight?: number;
-      maxRedirects?: number;
-      preferMaxRes?: boolean;
-      verifyBookAspect?: boolean;
-    } = {}
-  ): Promise<{ buffer: Buffer; contentType: string; width: number; height: number } | null> => {
-    const {
-      timeoutMs = 6000,
-      minBytes = 3200,
-      minWidth = 220,
-      minHeight = 300,
-      maxRedirects = 4,
-      preferMaxRes = true,
-      verifyBookAspect = true,
-    } = opts;
+    opts: { timeoutMs?: number; minBytes?: number; maxRedirects?: number } = {}
+  ): Promise<{ buffer: Buffer; contentType: string } | null> => {
+    const { timeoutMs = 8000, minBytes = 2000, maxRedirects = 4 } = opts;
     let currentUrl = rawUrl;
 
     for (let hop = 0; hop <= maxRedirects; hop++) {
-      if (WATERMARK_OR_PLACEHOLDER_URL_RE.test(currentUrl)) return null;
       const validated = parseAllowedCoverUrl(currentUrl);
       if (!validated) return null;
 
@@ -3469,7 +3648,7 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       let res: Response;
       try {
-        res = await fetch(sanitizeCoverUrl(validated, preferMaxRes), {
+        res = await fetch(sanitizeCoverUrl(validated), {
           method: 'GET',
           redirect: 'manual',
           signal: controller.signal,
@@ -3497,51 +3676,30 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
 
       if (!res.ok) return null;
       const ct = (res.headers.get('content-type') || '').toLowerCase();
-      // Reject non-image responses, GIF placeholders, and SVG payloads (no vector overlays or active content)
-      if (!ct.startsWith('image/') || ct.includes('svg') || ct.includes('gif')) return null;
+      // Reject non-image responses and SVG payloads (no vector overlays or active content)
+      if (!ct.startsWith('image/') || ct.includes('svg')) return null;
 
       const declaredLen = Number(res.headers.get('content-length') || '0');
-      if (Number.isFinite(declaredLen) && declaredLen > 8 * 1024 * 1024) {
+      if (Number.isFinite(declaredLen) && declaredLen > 5 * 1024 * 1024) {
         return null;
       }
 
       const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.byteLength < minBytes || buf.byteLength > 8 * 1024 * 1024) {
+      if (buf.byteLength < minBytes || buf.byteLength > 5 * 1024 * 1024) {
         return null;
       }
-      const dims = getImageDimensions(buf, ct);
-      if (dims) {
-        if (dims.width < minWidth || dims.height < minHeight) {
-          return null;
-        }
-        if (verifyBookAspect) {
-          const aspect = dims.height / dims.width;
-          if (aspect < 1.02 || aspect > 2.25) {
-            return null;
-          }
-        }
-      }
-      return {
-        buffer: buf,
-        contentType: ct.split(';')[0].trim() || 'image/jpeg',
-        width: dims?.width ?? 0,
-        height: dims?.height ?? 0,
-      };
+      return { buffer: buf, contentType: ct.split(';')[0].trim() || 'image/jpeg' };
     }
     return null;
   };
 
-  // Bounded in-memory LRU cache + in-flight deduplication for verified high-res book covers
+  // Bounded in-memory LRU cache for resolved pristine book covers
   interface ResolvedCoverCacheEntry {
     buffer: Buffer | null;
     contentType: string;
-    width: number;
-    height: number;
-    source: string;
     expiresAt: number;
   }
   const resolvedCoverCache = new Map<string, ResolvedCoverCacheEntry>();
-  const inFlightCoverResolutions = new Map<string, Promise<ResolvedCoverCacheEntry>>();
   const RESOLVED_COVER_CACHE_MAX = 240;
 
   const setResolvedCoverCache = (key: string, entry: ResolvedCoverCacheEntry) => {
@@ -3561,30 +3719,12 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
       if (!parseAllowedCoverUrl(rawUrl)) {
         return res.status(400).json({ error: 'Invalid cover URL.' });
       }
-      const fetched =
-        (await safeFetchCoverImage(rawUrl, {
-          timeoutMs: 10000,
-          minBytes: 1500,
-          minWidth: 120,
-          minHeight: 160,
-          preferMaxRes: true,
-        })) ??
-        (await safeFetchCoverImage(rawUrl, {
-          timeoutMs: 8000,
-          minBytes: 1200,
-          minWidth: 80,
-          minHeight: 100,
-          preferMaxRes: false,
-        }));
+      const fetched = await safeFetchCoverImage(rawUrl, { timeoutMs: 10000, minBytes: 1200 });
       if (!fetched) {
         return res.status(404).end();
       }
       res.setHeader('Content-Type', fetched.contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      if (fetched.width > 0 && fetched.height > 0) {
-        res.setHeader('X-Cover-Width', String(fetched.width));
-        res.setHeader('X-Cover-Height', String(fetched.height));
-      }
       res.setHeader('Cache-Control', 'public, max-age=86400');
       return res.send(fetched.buffer);
     } catch {
@@ -3613,54 +3753,7 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
     }
   };
 
-  const normalizeBookMatchText = (value: string): string =>
-    value
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-
-  const scoreCoverTitleAuthorMatch = (
-    targetTitle: string,
-    targetAuthor: string,
-    candTitle?: string,
-    candAuthors?: string[]
-  ): number => {
-    const normTarget = normalizeBookMatchText(targetTitle);
-    const normCand = normalizeBookMatchText(candTitle || '');
-    if (!normTarget || !normCand) return 0;
-
-    let score = 0;
-    if (normCand === normTarget) {
-      score += 100;
-    } else if (normCand.startsWith(normTarget) || normTarget.startsWith(normCand)) {
-      score += 70;
-    } else {
-      const targetTokens = new Set(normTarget.split(' ').filter((w) => w.length > 2));
-      const candTokens = new Set(normCand.split(' ').filter((w) => w.length > 2));
-      if (targetTokens.size > 0) {
-        let overlap = 0;
-        for (const t of targetTokens) {
-          if (candTokens.has(t)) overlap++;
-        }
-        const ratio = overlap / targetTokens.size;
-        if (ratio < 0.5) return 0; // Avoid unrelated book covers
-        score += Math.round(ratio * 60);
-      }
-    }
-
-    if (targetAuthor && candAuthors && candAuthors.length > 0) {
-      const normAuthor = normalizeBookMatchText(targetAuthor);
-      const authorTokens = normAuthor.split(' ').filter((w) => w.length > 2);
-      const joinedCandAuthors = normalizeBookMatchText(candAuthors.join(' '));
-      if (authorTokens.some((tok) => joinedCandAuthors.includes(tok))) {
-        score += 35;
-      }
-    }
-    return score;
-  };
-
-  // GET /api/books/resolve-cover — Efficiently resolves verified, high-resolution, watermark-free official publisher covers
+  // GET /api/books/resolve-cover — Fetches pristine, watermark-free publisher covers (Open Library -> Google Books)
   app.get('/api/books/resolve-cover', async (req, res) => {
     try {
       const rawTitle = typeof req.query.title === 'string' ? req.query.title : '';
@@ -3684,251 +3777,130 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
       }
 
       const cacheKey = `${cleanIsbn}|${cleanTitle.toLowerCase()}|${cleanAuthor.toLowerCase()}`;
-      const sendResolved = (entry: ResolvedCoverCacheEntry) => {
-        if (!entry.buffer) {
-          return res.status(404).end();
-        }
-        res.setHeader('Content-Type', entry.contentType);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
-        res.setHeader('X-Cover-Source', entry.source);
-        res.setHeader('X-Cover-Verified', 'high-res-clean');
-        if (entry.width > 0 && entry.height > 0) {
-          res.setHeader('X-Cover-Width', String(entry.width));
-          res.setHeader('X-Cover-Height', String(entry.height));
-        }
-        res.setHeader('Cache-Control', 'public, max-age=86400');
-        return res.send(entry.buffer);
-      };
-
       const cached = resolvedCoverCache.get(cacheKey);
       if (cached && cached.expiresAt > Date.now()) {
-        return sendResolved(cached);
-      }
-
-      // Coalesce concurrent requests for the same book cover
-      const existingTask = inFlightCoverResolutions.get(cacheKey);
-      if (existingTask) {
-        return sendResolved(await existingTask);
-      }
-
-      const resolveTask = (async (): Promise<ResolvedCoverCacheEntry> => {
-        type CoverCandidate = {
-          buffer: Buffer;
-          contentType: string;
-          width: number;
-          height: number;
-          source: string;
-        };
-        let bestFound: CoverCandidate | null = null;
-        const isHighRes = (c: CoverCandidate | null): boolean =>
-          Boolean(c && (c.width >= 460 || c.height >= 620 || c.buffer.byteLength >= 50_000));
-
-        const considerCandidate = (
-          fetched: { buffer: Buffer; contentType: string; width: number; height: number } | null,
-          source: string
-        ) => {
-          if (!fetched) return;
-          const cand: CoverCandidate = { ...fetched, source };
-          if (!bestFound) {
-            bestFound = cand;
-            return;
-          }
-          const candArea = cand.width * cand.height;
-          const bestArea = bestFound.width * bestFound.height;
-          if (candArea > bestArea || (candArea === bestArea && cand.buffer.byteLength > bestFound.buffer.byteLength)) {
-            bestFound = cand;
-          }
-        };
-
-        // 1. Direct Open Library ISBN cover (-L high-resolution publisher jacket)
-        if (cleanIsbn.length === 10 || cleanIsbn.length === 13) {
-          const fetched = await safeFetchCoverImage(
-            `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(cleanIsbn)}-L.jpg?default=false`,
-            { timeoutMs: 4200, minBytes: 4000, minWidth: 240, minHeight: 320, verifyBookAspect: true }
-          );
-          considerCandidate(fetched, 'Open Library (ISBN)');
+        if (!cached.buffer) {
+          return res.status(404).end();
         }
+        res.setHeader('Content-Type', cached.contentType);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.send(cached.buffer);
+      }
 
-        // 2. Parallel Open Library + Google Books metadata lookup for fast verified cover discovery
-        if (!isHighRes(bestFound) && cleanTitle.length >= 2) {
+      let found: { buffer: Buffer; contentType: string } | null = null;
+
+      // 1. Direct Open Library ISBN cover (pristine publisher jacket)
+      if (!found && (cleanIsbn.length === 10 || cleanIsbn.length === 13)) {
+        found = await safeFetchCoverImage(
+          `https://covers.openlibrary.org/b/isbn/${encodeURIComponent(cleanIsbn)}-L.jpg?default=false`,
+          { timeoutMs: 5500, minBytes: 2500 }
+        );
+      }
+
+      // 2. Open Library Search API -> pristine high-resolution cover_i
+      if (!found && cleanTitle.length >= 2) {
+        try {
           const olParams = new URLSearchParams({
             title: cleanTitle,
-            limit: '6',
-            fields: 'title,author_name,cover_i,isbn',
+            limit: '5',
+            fields: 'cover_i,isbn',
           });
           if (cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
             olParams.set('author', cleanAuthor);
           }
+          const olData = (await fetchCoverMetadataJson(
+            `https://openlibrary.org/search.json?${olParams.toString()}`,
+            4500
+          )) as { docs?: Array<{ cover_i?: number; isbn?: string[] }> } | null;
 
+          const coverIds: number[] = [];
+          for (const doc of olData?.docs ?? []) {
+            if (typeof doc.cover_i === 'number' && doc.cover_i > 0 && !coverIds.includes(doc.cover_i)) {
+              coverIds.push(doc.cover_i);
+            }
+            if (coverIds.length >= 3) break;
+          }
+
+          for (const coverId of coverIds) {
+            found = await safeFetchCoverImage(
+              `https://covers.openlibrary.org/b/id/${coverId}-L.jpg?default=false`,
+              { timeoutMs: 5000, minBytes: 2500 }
+            );
+            if (found) break;
+          }
+        } catch {
+          // Fall through to Google Books publisher covers
+        }
+      }
+
+      // 3. Google Books Volumes API -> pristine publisher artwork (with edge=curl stripped)
+      if (!found && cleanTitle.length >= 2) {
+        try {
           const primaryTitle = cleanTitle.split(/[:;(]/)[0].trim() || cleanTitle;
-          const qParts =
-            cleanIsbn.length >= 10
-              ? [`isbn:${cleanIsbn}`]
-              : [`intitle:${primaryTitle.slice(0, 80)}`];
-          if (cleanIsbn.length < 10 && cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
+          const qParts = [`intitle:${primaryTitle.slice(0, 80)}`];
+          if (cleanAuthor && !/^(unknown|various|arxiv)/i.test(cleanAuthor)) {
             const firstAuthor = cleanAuthor.split(',')[0].trim();
             if (firstAuthor) qParts.push(`inauthor:${firstAuthor.slice(0, 45)}`);
           }
           const gbParams = new URLSearchParams({
             q: qParts.join(' '),
-            maxResults: '5',
+            maxResults: '4',
             printType: 'books',
           });
-
-          const [olRaw, gbRaw] = await Promise.all([
-            fetchCoverMetadataJson(`https://openlibrary.org/search.json?${olParams.toString()}`, 3800),
-            fetchCoverMetadataJson(`https://www.googleapis.com/books/v1/volumes?${gbParams.toString()}`, 3800),
-          ]);
-
-          const olData = olRaw as {
-            docs?: Array<{ title?: string; author_name?: string[]; cover_i?: number; isbn?: string[] }>;
-          } | null;
-          const gbData = gbRaw as {
+          const gbData = (await fetchCoverMetadataJson(
+            `https://www.googleapis.com/books/v1/volumes?${gbParams.toString()}`,
+            4500
+          )) as {
             items?: Array<{
-              id?: string;
               volumeInfo?: {
-                title?: string;
-                authors?: string[];
                 imageLinks?: {
                   extraLarge?: string;
                   large?: string;
                   medium?: string;
                   thumbnail?: string;
+                  smallThumbnail?: string;
                 };
               };
             }>;
           } | null;
 
-          // Build prioritized, deduplicated verified candidate URLs from both official sources
-          const candidateQueue: Array<{ url: string; source: string }> = [];
-          const seenUrls = new Set<string>();
-          const pushCandidate = (url: string, source: string) => {
-            if (!url || seenUrls.has(url)) return;
-            seenUrls.add(url);
-            candidateQueue.push({ url, source });
-          };
-
-          const scoredOl = (olData?.docs ?? [])
-            .filter((doc) => typeof doc.cover_i === 'number' && doc.cover_i > 0)
-            .map((doc) => ({
-              coverId: doc.cover_i as number,
-              score: scoreCoverTitleAuthorMatch(cleanTitle, cleanAuthor, doc.title, doc.author_name),
-            }))
-            .filter((item) => item.score >= 45)
-            .sort((a, b) => b.score - a.score);
-
-          for (const item of scoredOl.slice(0, 2)) {
-            pushCandidate(
-              `https://covers.openlibrary.org/b/id/${item.coverId}-L.jpg?default=false`,
-              'Open Library'
-            );
-          }
-
-          const scoredGb = (gbData?.items ?? [])
-            .map((item) => ({
-              item,
-              score:
-                cleanIsbn.length >= 10
-                  ? 100
-                  : scoreCoverTitleAuthorMatch(
-                      cleanTitle,
-                      cleanAuthor,
-                      item?.volumeInfo?.title,
-                      item?.volumeInfo?.authors
-                    ),
-            }))
-            .filter((entry) => entry.score >= 45)
-            .sort((a, b) => b.score - a.score);
-
-          for (const { item } of scoredGb.slice(0, 2)) {
+          for (const item of gbData?.items ?? []) {
             const links = item?.volumeInfo?.imageLinks;
-            if (item?.id) {
-              pushCandidate(
-                `https://books.google.com/books/publisher/content/images/frontcover/${encodeURIComponent(item.id)}?fife=w1200&source=gbs_api`,
-                'Google Books'
-              );
-            }
-            if (links?.extraLarge) pushCandidate(links.extraLarge, 'Google Books');
-            if (links?.large) pushCandidate(links.large, 'Google Books');
-            if (links?.medium) pushCandidate(links.medium, 'Google Books');
-            if (links?.thumbnail) {
-              try {
-                const u0 = new URL(links.thumbnail);
-                u0.protocol = 'https:';
-                u0.searchParams.delete('edge');
-                u0.searchParams.set('zoom', '0');
-                pushCandidate(u0.toString(), 'Google Books');
-              } catch {
-                // ignore malformed URL
-              }
-            }
+            const rawImg =
+              links?.extraLarge ||
+              links?.large ||
+              links?.medium ||
+              links?.thumbnail ||
+              links?.smallThumbnail;
+            if (!rawImg) continue;
+            found = await safeFetchCoverImage(rawImg, { timeoutMs: 5500, minBytes: 2500 });
+            if (found) break;
           }
-
-          // Fetch top 2 candidates in parallel first for minimum latency, then fallback sequentially if needed
-          const initialBatch = candidateQueue.slice(0, 2);
-          if (initialBatch.length > 0) {
-            const batchResults = await Promise.all(
-              initialBatch.map(async (c) => ({
-                source: c.source,
-                fetched: await safeFetchCoverImage(c.url, {
-                  timeoutMs: 4200,
-                  minBytes: 4000,
-                  minWidth: 240,
-                  minHeight: 320,
-                  verifyBookAspect: true,
-                }),
-              }))
-            );
-            for (const r of batchResults) {
-              considerCandidate(r.fetched, r.source);
-            }
-          }
-
-          if (!isHighRes(bestFound)) {
-            for (const c of candidateQueue.slice(2, 6)) {
-              const fetched = await safeFetchCoverImage(c.url, {
-                timeoutMs: 4000,
-                minBytes: 4000,
-                minWidth: 240,
-                minHeight: 320,
-                verifyBookAspect: true,
-              });
-              considerCandidate(fetched, c.source);
-              if (isHighRes(bestFound)) break;
-            }
-          }
+        } catch {
+          // No pristine remote cover available
         }
+      }
 
-        const resolved = bestFound as CoverCandidate | null;
-        const entry: ResolvedCoverCacheEntry = resolved
-          ? {
-              buffer: resolved.buffer,
-              contentType: resolved.contentType,
-              width: resolved.width,
-              height: resolved.height,
-              source: resolved.source,
-              expiresAt: Date.now() + 24 * 60 * 60 * 1000,
-            }
-          : {
-              buffer: null,
-              contentType: 'image/jpeg',
-              width: 0,
-              height: 0,
-              source: '',
-              expiresAt: Date.now() + 30 * 60 * 1000,
-            };
+      if (!found) {
+        setResolvedCoverCache(cacheKey, {
+          buffer: null,
+          contentType: 'image/jpeg',
+          expiresAt: Date.now() + 30 * 60 * 1000,
+        });
+        return res.status(404).end();
+      }
 
-        setResolvedCoverCache(cacheKey, entry);
-        return entry;
-      })().finally(() => {
-        if (inFlightCoverResolutions.get(cacheKey) === resolveTask) {
-          inFlightCoverResolutions.delete(cacheKey);
-        }
+      setResolvedCoverCache(cacheKey, {
+        buffer: found.buffer,
+        contentType: found.contentType,
+        expiresAt: Date.now() + 24 * 60 * 60 * 1000,
       });
 
-      resolveTask.catch(() => {});
-      inFlightCoverResolutions.set(cacheKey, resolveTask);
-      return sendResolved(await resolveTask);
+      res.setHeader('Content-Type', found.contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      return res.send(found.buffer);
     } catch {
       return res.status(404).end();
     }
@@ -4253,11 +4225,10 @@ Strict High-Speed Translation Rules (Page ${Number(pageNumber) || 1} of "${Strin
               ? 'simple, conversational Hindi in Latin script (Hinglish)'
               : langMeta.name;
       const isTutorSummary = translationStyle === 'tutor';
-      const effectiveSummaryTutorPrompt = (
+      const effectiveSummaryTutorPrompt =
         typeof tutorPrompt === 'string' && tutorPrompt.trim().length > 0
           ? tutorPrompt.trim().slice(0, 800)
-          : 'You are an expert translator. Immediately translate any text provided into [Target Language]. Do not alter the meaning or add commentary, just output the translation.'
-      ).replace(/\[Target Language\]/gi, summaryLangInstruction);
+          : 'You are an expert translator. Immediately translate any text provided into [Target Language]. Do not alter the meaning or add commentary, just output the translation.';
 
       // 1. Optional Gemini AI structured summary when API key is configured
       const ai = getGeminiClient();
@@ -4402,6 +4373,43 @@ ${clipped.slice(0, 14000)}`;
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    app.get('/manifest.webmanifest', (_req, res) => {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json({
+        id: '/',
+        name: 'BhashaBook — Offline E-Book Reader',
+        short_name: 'BhashaBook',
+        description:
+          'Read, translate, and listen to your saved PDFs and translated books completely offline.',
+        theme_color: '#FAF9F5',
+        background_color: '#FAF9F5',
+        display: 'standalone',
+        start_url: '/',
+        scope: '/',
+        icons: [
+          {
+            src: '/pwa-192x192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'any',
+          },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      });
+    });
+
     // Serve a clean, lightweight classic Service Worker in dev mode so offline library
     // caching works reliably without Workbox dev-dist module/importScripts conflicts or reload loops.
     app.get('/sw.js', (_req, res) => {
@@ -4471,21 +4479,12 @@ self.addEventListener('fetch', (event) => {
         return resp;
       })
     );
-    return;
-  }
-
-  if (req.mode === 'navigate') {
-    event.respondWith(
-      fetch(req).catch(async () => {
-        const cache = await caches.open(LIBRARY_CACHE);
-        return (await cache.match('/')) || Response.error();
-      })
-    );
   }
 });
 `);
     });
 
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -4561,13 +4560,22 @@ export class ErrorOverlay extends BaseElement {}
     if (fs.existsSync(publicDir)) {
       app.use(express.static(publicDir));
     }
-    app.use(express.static(distDir));
+    if (fs.existsSync(distDir)) {
+      app.use(express.static(distDir));
+    }
     // Never allow /api/* routes to fall through to static SPA index.html
     app.all('/api/*', (_req, res) => {
       return res.status(404).json({ error: 'API endpoint not found.' });
     });
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      const indexHtml = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        return res.sendFile(indexHtml);
+      }
+      return res
+        .status(503)
+        .type('text/plain')
+        .send('Production bundle not built yet. Run "npm run build" first.');
     });
   }
 

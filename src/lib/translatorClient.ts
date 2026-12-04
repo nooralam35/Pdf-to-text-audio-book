@@ -13,11 +13,160 @@ import { makeTranslationKey } from './storage';
 export const LEGACY_TUTOR_PROMPT =
   'Act as an expert translator and tutor. Translate and explain the content in simple, conversational Hindi, breaking down complex concepts with everyday examples familiar to an Indian audience.';
 
-export const PREVIOUS_DEFAULT_TUTOR_PROMPT =
+export const DEFAULT_TUTOR_PROMPT =
   'You are an expert translator. Immediately translate any text provided into [Target Language]. Do not alter the meaning or add commentary, just output the translation.';
 
-export const DEFAULT_TUTOR_PROMPT =
-  'Act as a high-speed, lightweight audiobook assistant. Translate any input into [Target Language] accurately while ignoring conversational filler, greetings, or commentary. Output only the clean translation.';
+const CLIENT_TARGET_SCRIPT_REGEX: Partial<Record<LanguageCode, RegExp>> = {
+  hi: /[\u0900-\u097F]/,
+  sa: /[\u0900-\u097F]/,
+  mr: /[\u0900-\u097F]/,
+  ne: /[\u0900-\u097F]/,
+  ur: /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/,
+  ar: /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/,
+  fa: /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/,
+  bn: /[\u0980-\u09FF]/,
+  ta: /[\u0B80-\u0BFF]/,
+  te: /[\u0C00-\u0C7F]/,
+  gu: /[\u0A80-\u0AFF]/,
+  pa: /[\u0A00-\u0A7F]/,
+  kn: /[\u0C80-\u0CFF]/,
+  ml: /[\u0D00-\u0D7F]/,
+  or: /[\u0B00-\u0B7F]/,
+  zh: /[\u4E00-\u9FFF]/,
+  ja: /[\u3040-\u30FF\u4E00-\u9FFF]/,
+  ko: /[\uAC00-\uD7AF\u1100-\u11FF]/,
+  ru: /[\u0400-\u04FF]/,
+  uk: /[\u0400-\u04FF]/,
+  th: /[\u0E00-\u0E7F]/,
+  he: /[\u0590-\u05FF]/,
+};
+
+const NON_LATIN_SCRIPT_REGEX =
+  /[\u0400-\u05FF\u0600-\u06FF\u0900-\u0DFF\u0E00-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+
+const COMMON_ENGLISH_PROSE_REGEX =
+  /\b(?:the|and|that|with|from|this|have|which|their|would|about|there|into|more|been|when|they|will|what|your|were|some|only|also|most|many|very|each|between)\b/gi;
+
+function stripUrlsAndEmailsForValidation(text: string): string {
+  return text
+    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function countReadableLetters(text: string): number {
+  return stripUrlsAndEmailsForValidation(text).replace(/[\d\s\p{P}\p{S}]/gu, '').length;
+}
+
+const EUROPEAN_ACCENT_REGEX = /[àâäçéèêëîïôöùûüÿñáíóúüößşğıçİ]/i;
+
+/**
+ * Validates that a translated page record actually contains translated content in the requested
+ * target language rather than untranslated source echoes (e.g. poisoned fallback cache records).
+ */
+export function isTranslatedRecordValid(
+  record: TranslatedPageRecord | null | undefined,
+  targetLang: LanguageCode
+): record is TranslatedPageRecord {
+  if (!record || record.lang !== targetLang) return false;
+  if (targetLang === 'orig') return true;
+  if (!Array.isArray(record.blocks) || record.blocks.length === 0) return true;
+
+  const readableBlocks = record.blocks.filter((b) => countReadableLetters(b.text ?? '') >= 6);
+  if (readableBlocks.length === 0) return true;
+
+  const normalize = (s: string) =>
+    stripUrlsAndEmailsForValidation(s).replace(/\s+/g, ' ').trim().toLowerCase();
+  const combinedSource = readableBlocks.map((b) => stripUrlsAndEmailsForValidation(b.text)).join(' ');
+  const combinedOutput = readableBlocks
+    .map((b) => stripUrlsAndEmailsForValidation(b.translatedText ?? ''))
+    .join(' ');
+
+  if (!combinedOutput.trim()) return false;
+
+  const targetRegex = CLIENT_TARGET_SCRIPT_REGEX[targetLang];
+  if (targetRegex) {
+    if (!targetRegex.test(combinedSource) && !targetRegex.test(combinedOutput)) {
+      return false;
+    }
+
+    const nonTargetBlocks = readableBlocks.filter(
+      (b) => countReadableLetters(b.text) >= 10 && !targetRegex.test(b.text)
+    );
+    if (nonTargetBlocks.length > 0) {
+      let totalChars = 0;
+      let echoedChars = 0;
+      let echoedCount = 0;
+      for (const b of nonTargetBlocks) {
+        const chars = countReadableLetters(b.text);
+        const out = b.translatedText ?? '';
+        totalChars += chars;
+        if (!targetRegex.test(out)) {
+          echoedChars += chars;
+          if (normalize(b.text) === normalize(out)) {
+            echoedCount++;
+          }
+        }
+      }
+      if (totalChars >= 40 && echoedChars / totalChars >= 0.62) {
+        return false;
+      }
+      if (nonTargetBlocks.length >= 2 && echoedCount / nonTargetBlocks.length >= 0.8) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // Latin-script target languages (en, es, fr, de, pt, it, tr, id, vi, hinglish)
+  if (NON_LATIN_SCRIPT_REGEX.test(combinedSource) && !/[A-Za-z]{4,}/.test(combinedOutput)) {
+    return false;
+  }
+
+  const substantial = readableBlocks.filter((b) => countReadableLetters(b.text) >= 10);
+  if (substantial.length > 0) {
+    let totalChars = 0;
+    let identicalChars = 0;
+    for (const b of substantial) {
+      const chars = countReadableLetters(b.text);
+      totalChars += chars;
+      if (normalize(b.text) === normalize(b.translatedText ?? '')) {
+        identicalChars += chars;
+      }
+    }
+
+    if (targetLang === 'hinglish') {
+      const englishMatches = combinedSource.match(COMMON_ENGLISH_PROSE_REGEX);
+      if (
+        totalChars >= 40 &&
+        identicalChars / totalChars >= 0.55 &&
+        ((englishMatches && englishMatches.length >= 2) || totalChars >= 80)
+      ) {
+        return false;
+      }
+    } else if (targetLang !== 'en') {
+      const englishMatches = combinedSource.match(COMMON_ENGLISH_PROSE_REGEX);
+      if (
+        totalChars >= 40 &&
+        identicalChars / totalChars >= 0.72 &&
+        ((englishMatches && englishMatches.length >= 2) || EUROPEAN_ACCENT_REGEX.test(combinedSource))
+      ) {
+        return false;
+      }
+    } else {
+      if (
+        totalChars >= 40 &&
+        identicalChars / totalChars >= 0.75 &&
+        EUROPEAN_ACCENT_REGEX.test(combinedSource)
+      ) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
 
 export interface SafeJsonResult<T> {
   ok: boolean;
@@ -133,6 +282,90 @@ function parseGtxSegments(data: unknown): string {
   return '';
 }
 
+const CLIENT_DEV_VOWELS: Record<string, string> = {
+  'अ': 'a', 'आ': 'aa', 'इ': 'i', 'ई': 'ee', 'उ': 'u', 'ऊ': 'oo',
+  'ऋ': 'ri', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o', 'औ': 'au', 'ऑ': 'o', 'ऍ': 'e',
+};
+const CLIENT_DEV_MATRAS: Record<string, string> = {
+  'ा': 'aa', 'ि': 'i', 'ी': 'ee', 'ु': 'u', 'ू': 'oo',
+  'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ॉ': 'o', 'ॅ': 'e',
+};
+const CLIENT_DEV_CONSONANTS: Record<string, string> = {
+  'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'ng',
+  'च': 'ch', 'छ': 'chh', 'ज': 'j', 'झ': 'jh', 'ञ': 'ny',
+  'ट': 't', 'ठ': 'th', 'ड': 'd', 'ढ': 'dh', 'ण': 'n',
+  'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n',
+  'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm',
+  'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'sh',
+  'ष': 'sh', 'स': 's', 'ह': 'h', 'ळ': 'l',
+  'क़': 'q', 'ख़': 'kh', 'ग़': 'gh', 'ज़': 'z', 'ड़': 'r', 'ढ़': 'rh', 'फ़': 'f',
+};
+const CLIENT_DEV_DIGITS: Record<string, string> = {
+  '०': '0', '१': '1', '२': '2', '३': '3', '४': '4',
+  '५': '5', '६': '6', '७': '7', '८': '8', '९': '9',
+};
+
+function devanagariToHinglishClient(input: string): string {
+  const chars = Array.from(input);
+  let out = '';
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    const next = chars[i + 1];
+
+    if (next === '़' && CLIENT_DEV_CONSONANTS[ch + next]) {
+      const base = CLIENT_DEV_CONSONANTS[ch + next];
+      const after = chars[i + 2];
+      i++;
+      if (after === '्') {
+        out += base;
+        i++;
+      } else if (after && CLIENT_DEV_MATRAS[after]) {
+        out += base + CLIENT_DEV_MATRAS[after];
+        i++;
+      } else {
+        const isWordEnd = !after || /[\s.,!?;:()[\]"'\-।]/.test(after);
+        out += isWordEnd ? base : base + 'a';
+      }
+      continue;
+    }
+
+    if (CLIENT_DEV_CONSONANTS[ch]) {
+      const base = CLIENT_DEV_CONSONANTS[ch];
+      if (next === '्') {
+        out += base;
+        i++;
+      } else if (next && CLIENT_DEV_MATRAS[next]) {
+        out += base + CLIENT_DEV_MATRAS[next];
+        i++;
+      } else {
+        const isWordEnd = !next || /[\s.,!?;:()[\]"'\-।]/.test(next);
+        out += isWordEnd ? base : base + 'a';
+      }
+    } else if (CLIENT_DEV_VOWELS[ch]) {
+      out += CLIENT_DEV_VOWELS[ch];
+    } else if (CLIENT_DEV_MATRAS[ch]) {
+      out += CLIENT_DEV_MATRAS[ch];
+    } else if (ch === 'ं' || ch === 'ँ') {
+      out += 'n';
+    } else if (ch === 'ः') {
+      out += 'h';
+    } else if (ch === '।') {
+      out += '.';
+    } else if (CLIENT_DEV_DIGITS[ch]) {
+      out += CLIENT_DEV_DIGITS[ch];
+    } else if (ch === '्' || ch === '़') {
+      // skip stray halant/nukta
+    } else {
+      out += ch;
+    }
+  }
+  return out
+    .replace(/\bmain\b/gi, 'mein')
+    .replace(/\s+\./g, '.')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 async function translateSingleTextDirectBrowser(
   text: string,
   tlCode: string,
@@ -142,33 +375,40 @@ async function translateSingleTextDirectBrowser(
   if (!clean) return '';
 
   // Primary direct browser fallback: CORS-enabled translate.googleapis.com GTX endpoint
-  try {
-    const controller = new AbortController();
-    const onAbort = () => controller.abort();
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = window.setTimeout(() => controller.abort(), 9000);
+  for (const slParam of !NON_LATIN_SCRIPT_REGEX.test(clean) && tlCode !== 'en' ? ['auto', 'en'] : ['auto']) {
     try {
-      const url = new URL('https://translate.googleapis.com/translate_a/single');
-      url.searchParams.set('client', 'gtx');
-      url.searchParams.set('sl', 'auto');
-      url.searchParams.set('tl', tlCode);
-      url.searchParams.set('dt', 't');
-      url.searchParams.set('q', clean.slice(0, 1800));
+      const controller = new AbortController();
+      const onAbort = () => controller.abort();
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const timer = window.setTimeout(() => controller.abort(), 9000);
+      try {
+        const url = new URL('https://translate.googleapis.com/translate_a/single');
+        url.searchParams.set('client', 'gtx');
+        url.searchParams.set('sl', slParam);
+        url.searchParams.set('tl', tlCode);
+        url.searchParams.set('dt', 't');
+        url.searchParams.set('q', clean.slice(0, 1800));
 
-      const res = await fetch(url.toString(), { signal: controller.signal });
-      if (res.ok) {
-        const parsed = await parseJsonResponseSafe<unknown>(res);
-        if (parsed.ok) {
-          const joined = parseGtxSegments(parsed.data);
-          if (joined.trim()) return joined.trim();
+        const res = await fetch(url.toString(), { signal: controller.signal });
+        if (res.ok) {
+          const parsed = await parseJsonResponseSafe<unknown>(res);
+          if (parsed.ok) {
+            const joined = parseGtxSegments(parsed.data).trim();
+            if (joined) {
+              if (slParam === 'auto' && tlCode !== 'en' && joined.toLowerCase() === clean.toLowerCase()) {
+                continue;
+              }
+              return joined;
+            }
+          }
         }
+      } finally {
+        window.clearTimeout(timer);
+        signal?.removeEventListener('abort', onAbort);
       }
-    } finally {
-      window.clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
+    } catch (err) {
+      if (signal?.aborted) throw err;
     }
-  } catch (err) {
-    if (signal?.aborted) throw err;
   }
 
   // Secondary direct browser fallback: CORS-enabled MyMemory API (for concise blocks)
@@ -234,6 +474,9 @@ async function translateBlocksDirectBrowserFallback(
   }
   if (current.length > 0) chunks.push(current);
 
+  const formatOutput = (value: string) =>
+    targetLang === 'hinglish' ? devanagariToHinglishClient(value) : value;
+
   let translatedCount = 0;
   for (const chunk of chunks) {
     if (signal?.aborted) {
@@ -243,7 +486,7 @@ async function translateBlocksDirectBrowserFallback(
     if (chunk.length === 1) {
       const one = await translateSingleTextDirectBrowser(chunk[0].text, tlCode, signal);
       if (one) {
-        result[chunk[0].id] = one;
+        result[chunk[0].id] = formatOutput(one);
         translatedCount++;
       }
       continue;
@@ -256,7 +499,7 @@ async function translateBlocksDirectBrowserFallback(
       for (let i = 0; i < chunk.length; i++) {
         const piece = parts[i]?.trim();
         if (piece) {
-          result[chunk[i].id] = piece;
+          result[chunk[i].id] = formatOutput(piece);
           translatedCount++;
         }
       }
@@ -267,7 +510,7 @@ async function translateBlocksDirectBrowserFallback(
     for (const item of chunk) {
       const single = await translateSingleTextDirectBrowser(item.text, tlCode, signal);
       if (single) {
-        result[item.id] = single;
+        result[item.id] = formatOutput(single);
         translatedCount++;
       }
     }
@@ -481,6 +724,32 @@ export async function translatePageBlocks(
   let effectiveEngine: TranslationEngine = engine;
   let lastErr: unknown = null;
 
+  const buildRecordFromPayload = (
+    payload: TranslateApiPayload,
+    eng: TranslationEngine
+  ): TranslatedPageRecord => {
+    const map = payload.translations ?? {};
+    const translatedBlocks: TranslatedBlock[] = parsedPage.blocks.map((b) => ({
+      ...b,
+      translatedText: (map[b.id] ?? b.text).trim(),
+    }));
+    return {
+      key,
+      bookId,
+      pageNumber: parsedPage.pageNumber,
+      lang: targetLang,
+      engine: eng,
+      translationStyle:
+        eng === 'ai' ? (payload.translationStyle ?? translationStyle) : undefined,
+      blocks: translatedBlocks,
+      figures: parsedPage.figures,
+      imageExplanations: Array.isArray(payload.imageExplanations)
+        ? payload.imageExplanations
+        : [],
+      updatedAt: Date.now(),
+    };
+  };
+
   // Tier 1: Requested Engine (AI with multimodal -> text-only retry, or Free Open with 3 auto-retries)
   if (engine === 'ai') {
     const aiPayload = {
@@ -495,13 +764,22 @@ export async function translatePageBlocks(
       tutorPrompt,
     };
     try {
-      data = await postJsonWithAutoRetry<TranslateApiPayload>('/api/translate-ai', aiPayload, {
-        timeoutMs: 42000,
-        maxAttempts: 2,
-        signal,
-      });
-      if (data.engine === 'free-open' || data.fallbackUsed) {
-        effectiveEngine = 'free';
+      const candidateData = await postJsonWithAutoRetry<TranslateApiPayload>(
+        '/api/translate-ai',
+        aiPayload,
+        {
+          timeoutMs: 28000,
+          maxAttempts: 1,
+          signal,
+        }
+      );
+      const candidateEngine: TranslationEngine =
+        candidateData.engine === 'free-open' || candidateData.fallbackUsed ? 'free' : 'ai';
+      if (isTranslatedRecordValid(buildRecordFromPayload(candidateData, candidateEngine), targetLang)) {
+        data = candidateData;
+        effectiveEngine = candidateEngine;
+      } else {
+        lastErr = new Error('AI translation returned untranslated text; trying backup engine.');
       }
     } catch (err) {
       if (signal?.aborted) throw err;
@@ -509,13 +787,21 @@ export async function translatePageBlocks(
       // If payload included a large page screenshot, retry AI once text-only before falling back
       if (pageImageBase64) {
         try {
-          data = await postJsonWithAutoRetry<TranslateApiPayload>(
+          const textOnlyData = await postJsonWithAutoRetry<TranslateApiPayload>(
             '/api/translate-ai',
             { ...aiPayload, pageImageBase64: undefined },
-            { timeoutMs: 32000, maxAttempts: 1, signal }
+            { timeoutMs: 22000, maxAttempts: 1, signal }
           );
-          if (data.engine === 'free-open' || data.fallbackUsed) {
-            effectiveEngine = 'free';
+          const candidateEngine: TranslationEngine =
+            textOnlyData.engine === 'free-open' || textOnlyData.fallbackUsed ? 'free' : 'ai';
+          if (
+            isTranslatedRecordValid(
+              buildRecordFromPayload(textOnlyData, candidateEngine),
+              targetLang
+            )
+          ) {
+            data = textOnlyData;
+            effectiveEngine = candidateEngine;
           }
         } catch (textOnlyErr) {
           if (signal?.aborted) throw textOnlyErr;
@@ -525,31 +811,45 @@ export async function translatePageBlocks(
     }
   }
 
-  // Tier 2: Automatic Free Open Engine (primary when engine==='free', or seamless auto-fallback when AI failed)
+  // Tier 2: Automatic Free Open Engine (primary when engine==='free', or seamless auto-fallback when AI failed/echoed)
   if (!data) {
     try {
-      data = await postJsonWithAutoRetry<TranslateApiPayload>('/api/translate-free', freePayload, {
-        timeoutMs: 24000,
-        maxAttempts: 3,
-        signal,
-      });
-      effectiveEngine = 'free';
+      const freeData = await postJsonWithAutoRetry<TranslateApiPayload>(
+        '/api/translate-free',
+        freePayload,
+        {
+          timeoutMs: 22000,
+          maxAttempts: 2,
+          signal,
+        }
+      );
+      if (isTranslatedRecordValid(buildRecordFromPayload(freeData, 'free'), targetLang)) {
+        data = freeData;
+        effectiveEngine = 'free';
+      } else {
+        lastErr = new Error('Translation service returned untranslated text; trying backup route.');
+      }
     } catch (err) {
       if (signal?.aborted) throw err;
       lastErr = err;
     }
   }
 
-  // Tier 3: Automatic Direct Browser Fallback (recovers seamlessly even if preview proxy briefly returns HTML)
+  // Tier 3: Automatic Direct Browser Fallback (recovers seamlessly even if preview proxy fails)
   if (!data) {
     const directMap = await translateBlocksDirectBrowserFallback(compactBlocks, targetLang, signal);
     if (directMap) {
-      data = {
+      const directData: TranslateApiPayload = {
         translations: directMap,
         imageExplanations: [],
         engine: 'free-open',
       };
-      effectiveEngine = 'free';
+      if (isTranslatedRecordValid(buildRecordFromPayload(directData, 'free'), targetLang)) {
+        data = directData;
+        effectiveEngine = 'free';
+      } else {
+        lastErr = new Error('Translation returned untranslated text. Please tap Retry.');
+      }
     }
   }
 
@@ -559,25 +859,12 @@ export async function translatePageBlocks(
     );
   }
 
-  const map = data.translations ?? {};
-  const translatedBlocks: TranslatedBlock[] = parsedPage.blocks.map((b) => ({
-    ...b,
-    translatedText: (map[b.id] ?? b.text).trim(),
-  }));
+  const finalRecord = buildRecordFromPayload(data, effectiveEngine);
+  if (!isTranslatedRecordValid(finalRecord, targetLang)) {
+    throw new Error('Translation returned untranslated text. Please tap Retry.');
+  }
 
-  return {
-    key,
-    bookId,
-    pageNumber: parsedPage.pageNumber,
-    lang: targetLang,
-    engine: effectiveEngine,
-    translationStyle:
-      effectiveEngine === 'ai' ? (data.translationStyle ?? translationStyle) : undefined,
-    blocks: translatedBlocks,
-    figures: parsedPage.figures,
-    imageExplanations: Array.isArray(data.imageExplanations) ? data.imageExplanations : [],
-    updatedAt: Date.now(),
-  };
+  return finalRecord;
 }
 
 export interface TranslateBatchParams {
@@ -707,7 +994,7 @@ export async function translatePagesBatchFast(
         ...b,
         translatedText: (map[b.id] ?? b.text).trim(),
       }));
-      results.set(parsedPage.pageNumber, {
+      const candidateRecord: TranslatedPageRecord = {
         key,
         bookId,
         pageNumber: parsedPage.pageNumber,
@@ -717,7 +1004,12 @@ export async function translatePagesBatchFast(
         figures: parsedPage.figures,
         imageExplanations: [],
         updatedAt: Date.now(),
-      });
+      };
+      if (!isTranslatedRecordValid(candidateRecord, targetLang)) {
+        failedPages.push(parsedPage.pageNumber);
+        continue;
+      }
+      results.set(parsedPage.pageNumber, candidateRecord);
     }
   }
 

@@ -324,6 +324,7 @@ const QuranStudioViewInner: React.FC<QuranStudioViewProps> = ({
   const [isTranslatingCustomLang, setIsTranslatingCustomLang] = useState(false);
   const [isLoadingSurah, setIsLoadingSurah] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const [bookmarks, setBookmarks] = useState<QuranBookmarkItem[]>(() => loadQuranBookmarks());
   const [copiedAyahNum, setCopiedAyahNum] = useState<number | null>(null);
@@ -500,7 +501,7 @@ const QuranStudioViewInner: React.FC<QuranStudioViewProps> = ({
       });
 
     return () => controller.abort();
-  }, [selectedSurahNum, reciter, targetLang, engine, stopPlayback]);
+  }, [selectedSurahNum, reciter, targetLang, engine, stopPlayback, reloadNonce]);
 
   const effectiveTranslations = useMemo(() => {
     if (!surahDetail) return [];
@@ -1020,9 +1021,9 @@ const QuranStudioViewInner: React.FC<QuranStudioViewProps> = ({
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#090908]">
-      <div className="flex-1 flex min-h-0 max-w-[1680px] w-full mx-auto">
+      <div className="flex-1 flex min-h-0 w-full">
         {/* Desktop 114-Surah Sidebar */}
-        <aside className="hidden lg:block w-72 xl:w-80 shrink-0 h-[calc(100vh-132px)] sticky top-14 overflow-hidden">
+        <aside className="hidden lg:block w-72 xl:w-80 shrink-0 h-[calc(100dvh-3.5rem)] sticky top-14 overflow-hidden">
           {sidebarContent}
         </aside>
 
@@ -1054,47 +1055,43 @@ const QuranStudioViewInner: React.FC<QuranStudioViewProps> = ({
                   <span>Surahs</span>
                 </button>
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h1 className="font-display text-lg sm:text-xl font-semibold text-stone-950 sepia:text-[#2E241A] dark:text-stone-50 truncate">
-                      Al-Quran Studio
-                    </h1>
-                    <span className="text-[11px] font-medium px-2 py-0.5 rounded border border-emerald-700/30 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-300">
-                      Authentic Tajweed &amp; Qari Audio
-                    </span>
-                  </div>
+                  <h1 className="font-display text-lg sm:text-xl font-semibold text-stone-950 sepia:text-[#2E241A] dark:text-stone-50 truncate">
+                    Al-Quran Studio
+                  </h1>
                   <p className="text-xs text-stone-500 dark:text-stone-400 mt-0.5">
-                    Zero-mistake verified Arabic Mushaf recitation with instant translation in any
-                    language
+                    Verified Arabic Mushaf, Tajweed &amp; Qari audio
                   </p>
                 </div>
               </div>
 
-              {/* View Mode Switcher: Mushaf Page vs Ayah + Translation */}
-              <div className="inline-flex rounded-md border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#121110] p-0.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('mushaf')}
-                  className={`h-8 px-3 rounded text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    viewMode === 'mushaf'
-                      ? 'bg-emerald-800 text-white'
-                      : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
-                  }`}
-                >
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Mushaf View</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('ayah')}
-                  className={`h-8 px-3 rounded text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                    viewMode === 'ayah'
-                      ? 'bg-emerald-800 text-white'
-                      : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
-                  }`}
-                >
-                  <Languages className="w-3.5 h-3.5" />
-                  <span>Ayah + Translation</span>
-                </button>
+              {/* Mushaf View Mode */}
+              <div className="flex items-center gap-2 flex-wrap shrink-0">
+                <div className="inline-flex rounded-md border border-stone-300 sepia:border-[#D4C7AA] dark:border-stone-700 bg-[#FAF9F5] sepia:bg-[#F4ECD8] dark:bg-[#121110] p-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('mushaf')}
+                    className={`h-8 px-2.5 rounded text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                      viewMode === 'mushaf'
+                        ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-950'
+                        : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
+                    }`}
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>Mushaf</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('ayah')}
+                    className={`h-8 px-2.5 rounded text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                      viewMode === 'ayah'
+                        ? 'bg-stone-900 text-white dark:bg-stone-100 dark:text-stone-950'
+                        : 'text-stone-600 dark:text-stone-300 hover:text-stone-950 dark:hover:text-stone-100'
+                    }`}
+                  >
+                    <Languages className="w-3.5 h-3.5" />
+                    <span>Ayah List</span>
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -1277,7 +1274,7 @@ const QuranStudioViewInner: React.FC<QuranStudioViewProps> = ({
               <p className="text-sm text-red-900 dark:text-red-200">{error}</p>
               <button
                 type="button"
-                onClick={() => setSelectedSurahNum((n) => n)}
+                onClick={() => setReloadNonce((n) => n + 1)}
                 className="h-8 px-3 rounded-md bg-stone-900 text-white text-xs font-medium cursor-pointer shrink-0"
               >
                 Retry
@@ -1533,7 +1530,7 @@ const QuranStudioViewInner: React.FC<QuranStudioViewProps> = ({
           />
         </div>
 
-        <div className="max-w-[1680px] mx-auto px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="w-full px-3 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
           {/* Now Reciting Info */}
           <div className="min-w-0 flex-1 sm:flex-initial sm:max-w-xs">
             <p className="text-xs font-semibold text-stone-950 dark:text-stone-100 truncate">
